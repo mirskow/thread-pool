@@ -11,6 +11,10 @@ private:
 public:
     Task(int id, const std::string& name);
 
+    Task(const Task& other_task);
+
+    Task(Task&& other_task) noexcept;
+
     void print() const;
 
     ~Task();
