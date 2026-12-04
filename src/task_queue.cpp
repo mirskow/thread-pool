@@ -1,34 +1,46 @@
-#include "task_queue.hpp"
+#include "../include/tpool/task_queue.hpp"
 
 #include <utility>
+#include <mutex>
 
-void TaskQueue::push(std::function<void()> task) {
-    tasks.push(std::move(task));
-}
+bool TaskQueue::push(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> lock{mutex};
 
-void TaskQueue::execute_one() {
-    if (tasks.empty()) {
-        return;
+        if (stopping) {
+            return false;
+        }
+
+        tasks.push(std::move(task));
     }
 
-    auto task = std::move(tasks.front());
+    condition.notify_one();
+
+    return true;
+}
+
+bool TaskQueue::wait_and_pop(std::function<void()>& task) {
+    std::unique_lock<std::mutex> lock{this->mutex};
+
+    condition.wait(lock, [this] {
+        return stopping || !tasks.empty();
+    });
+
+    if (stopping && tasks.empty()) {
+        return false;
+    }
+
+    task = std::move(tasks.front());
     tasks.pop();
 
-    if (task) {
-        task();
+    return true;
+}
+    
+void TaskQueue::shutdown() {
+    {
+        std::lock_guard<std::mutex> lock{mutex};
+        stopping = true;
     }
-}
 
-void TaskQueue::execute_all() {
-    while (!tasks.empty()) {
-        execute_one();
-    }
-}
-
-std::size_t TaskQueue::size() const {
-    return tasks.size();
-}
-
-bool TaskQueue::empty() const {
-    return tasks.empty();
+    condition.notify_all();
 }

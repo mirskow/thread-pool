@@ -1,39 +1,36 @@
+#include "./include/tpool/thread_pool.hpp"
+
+#include <atomic>
 #include <iostream>
-#include "task_queue.hpp"
-
-double calculate_task_per_thread(int thread_count, int task_count) {
-    return static_cast<double>(task_count) / thread_count;
-}
-
-bool is_overloaded(int thread_count, int task_count) {
-    return task_count > thread_count;
-}
 
 int main() {
-    const int max_threads{8};
-    auto task_count = 10;
+    constexpr int task_count = 1000;
 
-    std::cout << "Max threads: " << max_threads << '\n';
-    std::cout << "Task count: " << task_count << '\n';
-    std::cout << "Task per thread: " << calculate_task_per_thread(max_threads, task_count) << '\n';
+    std::atomic<int> counter{0};
 
-    std::cout << "Queue overloaded: " << std::boolalpha << is_overloaded(max_threads, task_count) << '\n';
+    {
+        ThreadPool pool{4};
 
-    TaskQueue queue;
+        for (int i = 0; i < task_count; ++i) {
+            bool accepted = pool.enqueue([&counter] {
+                counter.fetch_add(1);
+            });
 
-    queue.push([](){
-        std::cout << "Task 1\n";
-    });
+            if (!accepted) {
+                std::cerr << "Failed to enqueue task\n";
+                return 1;
+            }
+        }
+    }
 
-    queue.push([](){
-        std::cout << "Task 2\n";
-    });
+    std::cout << "Completed tasks: " << counter.load() << '\n';
 
-    queue.push([]() {
-        std::cout << "Task 3\n";
-    });
+    if (counter.load() != task_count) {
+        std::cerr << "Test failed\n";
+        return 1;
+    }
 
-    queue.execute_all();
-    
+    std::cout << "Test passed\n";
+
     return 0;
 }

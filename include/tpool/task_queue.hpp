@@ -4,18 +4,20 @@
 #include <cstddef>
 #include <functional>
 #include <queue>
+#include <mutex>
+#include <condition_variable>
 
 class TaskQueue {
 private:
     std::queue<std::function<void()>> tasks;
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool stopping = false;
 
 public:
-    void push(std::function<void()> task);
-    void execute_one();
-    void execute_all();
-
-    std::size_t size() const;
-    bool empty() const;
+    bool push(std::function<void()> task);
+    bool wait_and_pop(std::function<void()>& task);
+    void shutdown();
 };
 
 #endif
