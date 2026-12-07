@@ -5,7 +5,7 @@
 
 bool TaskQueue::push(std::function<void()> task) {
     {
-        std::lock_guard<std::mutex> lock{mutex};
+        std::lock_guard<std::mutex> lock{queue_mutex};
 
         if (stopping) {
             return false;
@@ -20,7 +20,7 @@ bool TaskQueue::push(std::function<void()> task) {
 }
 
 bool TaskQueue::wait_and_pop(std::function<void()>& task) {
-    std::unique_lock<std::mutex> lock{this->mutex};
+    std::unique_lock<std::mutex> lock{this->queue_mutex};
 
     condition.wait(lock, [this] {
         return stopping || !tasks.empty();
@@ -38,9 +38,19 @@ bool TaskQueue::wait_and_pop(std::function<void()>& task) {
     
 void TaskQueue::shutdown() {
     {
-        std::lock_guard<std::mutex> lock{mutex};
+        std::lock_guard<std::mutex> lock{queue_mutex};
         stopping = true;
     }
 
     condition.notify_all();
+}
+
+std::size_t TaskQueue::size() const {
+    std::lock_guard<std::mutex> lock{queue_mutex};
+    return tasks.size();
+}
+
+bool TaskQueue::empty() const {
+    std::lock_guard<std::mutex> lock{queue_mutex};
+    return tasks.empty();
 }

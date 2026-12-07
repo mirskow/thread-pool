@@ -2,6 +2,7 @@ find_package(GTest REQUIRED)
 
 add_executable(thread_pool_tests
     thread_pool_tests.cpp
+    task_queue_tests.cpp
 )
 
 target_link_libraries(thread_pool_tests

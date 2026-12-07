@@ -10,7 +10,7 @@
 class TaskQueue {
 private:
     std::queue<std::function<void()>> tasks;
-    std::mutex mutex;
+    mutable std::mutex queue_mutex;
     std::condition_variable condition;
     bool stopping = false;
 
@@ -18,6 +18,8 @@ public:
     bool push(std::function<void()> task);
     bool wait_and_pop(std::function<void()>& task);
     void shutdown();
+    std::size_t size() const;
+    bool empty() const;
 };
 
 #endif

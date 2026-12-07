@@ -1,9 +1,38 @@
+
 #include <gtest/gtest.h>
 
 #include "tpool/thread_pool.hpp"
 
+#include <thread>
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <stdexcept>
+#include <vector>
 
+TEST(ThreadPoolTests, RejectsZeroWorkers) {
+    EXPECT_THROW(
+        ThreadPool pool(0),
+        std::invalid_argument
+    );
+}
+
+// 1. Проверяем, что задача выполняется.
+TEST(ThreadPoolTests, ExecuteTask) {
+    ThreadPool pool(2);
+
+    std::atomic<bool> executed = false;
+
+    auto future = pool.submit([&executed] {
+        executed = true;
+    });
+
+    future.get();
+
+    EXPECT_TRUE(executed.load());
+}
+
+// 2. Проверяем возврат результата задачи.
 TEST(ThreadPoolTests, SubmitReturnsResult) {
     ThreadPool pool(2);
 
@@ -14,6 +43,7 @@ TEST(ThreadPoolTests, SubmitReturnsResult) {
     EXPECT_EQ(future.get(), 42);
 }
 
+// 3. Проверяем передачу исключения через future.
 TEST(ThreadPoolTests, PropagateException) {
     ThreadPool pool(2);
 
@@ -24,8 +54,9 @@ TEST(ThreadPoolTests, PropagateException) {
     EXPECT_THROW(future.get(), std::runtime_error);
 }
 
+// 4. Проверяем, что worker продолжает работать после исключения.
 TEST(ThreadPoolTests, ContinueAfterException) {
-    ThreadPool pool(2);
+    ThreadPool pool(1);
 
     auto failed_task = pool.submit([] {
         throw std::runtime_error("Task failed");
@@ -38,4 +69,140 @@ TEST(ThreadPoolTests, ContinueAfterException) {
     });
 
     EXPECT_EQ(successful_task.get(), 42);
+}
+
+// 5. Проверяем выполнение нескольких задач.
+TEST(ThreadPoolTests, ExecuteMultipleTasks) {
+    constexpr int task_count = 100;
+
+    ThreadPool pool(4);
+
+    std::atomic<int> counter = 0;
+    std::vector<std::future<void>> futures;
+
+    for (int i = 0; i < task_count; ++i) {
+        futures.push_back(pool.submit([&counter] {
+            counter.fetch_add(1);
+        }));
+    }
+
+    for (auto& future : futures) {
+        future.get();
+    }
+
+    EXPECT_EQ(counter.load(), task_count);
+}
+
+// 6. Проверяем, что задачи действительно выполняются конкурентно.
+TEST(ThreadPoolTests, ExecuteTasksConcurrently) {
+    ThreadPool pool(2);
+
+    std::promise<void> first_started;
+    std::promise<void> second_started;
+
+    auto first_signal = first_started.get_future();
+    auto second_signal = second_started.get_future();
+
+    auto first = pool.submit([&first_started] {
+        first_started.set_value();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
+
+    auto second = pool.submit([&second_started] {
+        second_started.set_value();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
+
+    EXPECT_EQ(
+        first_signal.wait_for(std::chrono::seconds(2)),
+        std::future_status::ready
+    );
+
+    EXPECT_EQ(
+        second_signal.wait_for(std::chrono::seconds(2)),
+        std::future_status::ready
+    );
+
+    first.get();
+    second.get();
+}
+
+// 7. Проверяем graceful shutdown:
+// уже поставленные задачи должны завершиться.
+TEST(ThreadPoolTests, ShutdownDrainsQueue) {
+    constexpr int task_count = 100;
+
+    std::atomic<int> counter = 0;
+
+    {
+        ThreadPool pool(4);
+
+        for (int i = 0; i < task_count; ++i) {
+            pool.submit([&counter] {
+                counter.fetch_add(1);
+            });
+        }
+    }
+
+    EXPECT_EQ(counter.load(), task_count);
+}
+
+TEST(ThreadPoolTests, HandlesLargeNumberOfTasks) {
+    constexpr int task_count = 10'000;
+
+    ThreadPool pool(4);
+
+    std::atomic<int> counter = 0;
+    std::vector<std::future<void>> futures;
+
+    futures.reserve(task_count);
+
+    for (int i = 0; i < task_count; ++i) {
+        futures.push_back(pool.submit([&counter] {
+            counter.fetch_add(1, std::memory_order_relaxed);
+        }));
+    }
+
+    for (auto& future : futures) {
+        future.get();
+    }
+
+    EXPECT_EQ(counter.load(), task_count);
+}
+
+TEST(ThreadPoolTests, ConcurrentSubmit) {
+    constexpr int producer_count = 4;
+    constexpr int tasks_per_producer = 1000;
+
+    ThreadPool pool(4);
+
+    std::atomic<int> counter = 0;
+
+    // У каждого потока-производителя свой набор future.
+    std::vector<std::vector<std::future<void>>> futures(producer_count);
+    std::vector<std::thread> producers;
+
+    for (int i = 0; i < producer_count; ++i) {
+        producers.emplace_back([&, i] {
+            for (int j = 0; j < tasks_per_producer; ++j) {
+                futures[i].push_back(pool.submit([&counter] {
+                    counter.fetch_add(1, std::memory_order_relaxed);
+                }));
+            }
+        });
+    }
+
+    // Ждём завершения всех потоков, отправляющих задачи.
+    for (auto& producer : producers) {
+        producer.join();
+    }
+
+    // Ждём выполнения всех отправленных задач.
+    for (auto& producer_futures : futures) {
+        for (auto& future : producer_futures) {
+            future.get();
+        }
+    }
+
+    EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
 }

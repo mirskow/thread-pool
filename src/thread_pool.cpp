@@ -2,9 +2,10 @@
 
 #include <stdexcept>
 #include <utility>
+#include <iostream>
 
 ThreadPool::ThreadPool(std::size_t thread_count) {
-    if (thread_count <= 0) {
+    if (thread_count == 0) {
         throw std::invalid_argument("ThreadPool requires at least one worker");
     }
 
@@ -16,7 +17,6 @@ ThreadPool::ThreadPool(std::size_t thread_count) {
         }
     } catch (...) {
         shutdown();
-
         throw;
     }
 }
@@ -37,11 +37,10 @@ void ThreadPool::worker_loop() {
             try {
                 task();
             } catch (const std::exception& e) {
-                // обработка стандартных исключений
+                std::cerr << "Task execution failed: " << e.what() << '\n';
             } catch (...) {
-                // обработка неизвестных исключений
+                std::cerr << "Task execution failed: unknown exception\n";
             }
-            
         }
     }
 }
