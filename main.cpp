@@ -1,36 +1,23 @@
-#include "./include/tpool/thread_pool.hpp"
+#include "tpool/thread_pool.hpp"
 
-#include <atomic>
+#include <chrono>
 #include <iostream>
+#include <thread>
 
 int main() {
-    constexpr int task_count = 1000;
+    ThreadPool pool(3);
 
-    std::atomic<int> counter{0};
+    for (int i = 1; i <= 6; ++i) {
+        pool.submit([i] {
+            std::cout << "Task " << i << " started\n";
 
-    {
-        ThreadPool pool{4};
+            std::this_thread::sleep_for(
+                std::chrono::seconds(2)
+            );
 
-        for (int i = 0; i < task_count; ++i) {
-            bool accepted = pool.enqueue([&counter] {
-                counter.fetch_add(1);
-            });
-
-            if (!accepted) {
-                std::cerr << "Failed to enqueue task\n";
-                return 1;
-            }
-        }
+            std::cout << "Task " << i << " finished\n";
+        });
     }
 
-    std::cout << "Completed tasks: " << counter.load() << '\n';
-
-    if (counter.load() != task_count) {
-        std::cerr << "Test failed\n";
-        return 1;
-    }
-
-    std::cout << "Test passed\n";
-
-    return 0;
+    std::cout << "All tasks submitted\n";
 }

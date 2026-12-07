@@ -8,6 +8,13 @@
 #include <thread>
 #include <vector>
 
+#include <future>
+#include <memory>
+#include <type_traits>
+#include <utility>
+#include <stdexcept>
+
+
 class ThreadPool {
 private:
     TaskQueue task_queue;
@@ -24,6 +31,30 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
 
     bool enqueue(std::function<void()> task);
+
+    template <typename Function, typename... Args>
+    auto submit(Function&& function, Args&&... args)
+        -> std::future<std::invoke_result_t<Function, Args...>>
+    {
+        using Result = std::invoke_result_t<Function, Args...>;
+
+        auto task = std::make_shared<std::packaged_task<Result()>>(
+            [fn = std::forward<Function>(function),
+            ...args = std::forward<Args>(args)]() mutable {
+                return std::invoke(std::move(fn), std::move(args)...);
+            }
+        );
+
+        std::future<Result> result = task->get_future();
+
+        if (!enqueue([task] {
+            (*task)();
+        })) {
+            throw std::runtime_error("ThreadPool is stopped");
+        }
+
+        return result;
+    }
 };
 
 #endif 
