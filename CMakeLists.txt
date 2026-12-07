@@ -24,23 +24,4 @@ target_link_libraries(thread_pool
 
 enable_testing()
 add_subdirectory(tests)
-
-target_compile_options(thread_pool PRIVATE
-    -fsanitize=thread
-    -g
-    -O1
-)
-
-target_link_options(thread_pool PRIVATE
-    -fsanitize=thread
-)
-
-target_compile_options(thread_pool_tests PRIVATE
-    -fsanitize=thread
-    -g
-    -O1
-)
-
-target_link_options(thread_pool_tests PRIVATE
-    -fsanitize=thread
-)
+add_subdirectory(benchmarks)
