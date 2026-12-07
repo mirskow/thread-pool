@@ -21,7 +21,9 @@ private:
     std::vector<std::thread> workers;
 
     void worker_loop();
-
+    void shutdown();
+    void stop();
+    void join();
 public:
     explicit ThreadPool(std::size_t thread_count);
 

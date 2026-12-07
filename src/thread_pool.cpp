@@ -1,4 +1,4 @@
-#include "../include/tpool/thread_pool.hpp"
+#include "tpool/thread_pool.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -15,26 +15,14 @@ ThreadPool::ThreadPool(std::size_t thread_count) {
             workers.emplace_back(&ThreadPool::worker_loop, this);
         }
     } catch (...) {
-        task_queue.shutdown();
-
-        for (auto& worker : workers) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
+        shutdown();
 
         throw;
     }
 }
 
 ThreadPool::~ThreadPool() {
-    task_queue.shutdown();
-
-    for (auto& worker : workers) {
-        if (worker.joinable()) {
-            worker.join();
-        }
-    }
+    shutdown();
 }
 
 void ThreadPool::worker_loop() {
@@ -46,7 +34,14 @@ void ThreadPool::worker_loop() {
         }
 
         if (task) {
-            task();
+            try {
+                task();
+            } catch (const std::exception& e) {
+                // обработка стандартных исключений
+            } catch (...) {
+                // обработка неизвестных исключений
+            }
+            
         }
     }
 }
@@ -57,4 +52,21 @@ bool ThreadPool::enqueue(std::function<void()> task) {
     }
 
     return task_queue.push(std::move(task));
+}
+
+void ThreadPool::shutdown() {
+    stop();
+    join();
+}
+
+void ThreadPool::stop(){
+    task_queue.shutdown();
+}
+
+void ThreadPool::join(){
+    for (auto& worker : workers) {
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
 }
