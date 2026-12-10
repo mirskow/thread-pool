@@ -9,11 +9,16 @@ ThreadPool::ThreadPool(std::size_t thread_count) {
         throw std::invalid_argument("ThreadPool requires at least one worker");
     }
 
+    queues.reserve(thread_count);
     workers.reserve(thread_count);
+
+    for (std::size_t i = 0; i < thread_count; ++i) {
+        queues.push_back(std::make_unique<TaskQueue>());
+    }
 
     try {
         for (std::size_t i = 0; i < thread_count; ++i) {
-            workers.emplace_back(&ThreadPool::worker_loop, this);
+            workers.emplace_back(&ThreadPool::worker_loop, this, i);
         }
     } catch (...) {
         shutdown();
@@ -25,11 +30,13 @@ ThreadPool::~ThreadPool() {
     shutdown();
 }
 
-void ThreadPool::worker_loop() {
+void ThreadPool::worker_loop(std::size_t worker_id) {
+    TaskQueue& queue = *queues[worker_id];
+
     while (true) {
         std::function<void()> task;
 
-        if (!task_queue.wait_and_pop(task)) {
+        if (!queue.wait_and_pop(task)) {
             return;
         }
 
@@ -50,16 +57,37 @@ bool ThreadPool::enqueue(std::function<void()> task) {
         return false;
     }
 
-    return task_queue.push(std::move(task));
+    std::lock_guard<std::mutex> lock(state_mutex);
+
+    if (stopping) {
+        return false;
+    }
+
+    const std::size_t index = next_queue % queues.size();
+    ++next_queue;
+
+    return queues[index]->push(std::move(task));
 }
 
 void ThreadPool::shutdown() {
+    {
+        std::lock_guard<std::mutex> lock(state_mutex);
+
+        if (stopping) {
+            return;
+        }
+
+        stopping = true;
+    }
+    
     stop();
     join();
 }
 
-void ThreadPool::stop(){
-    task_queue.shutdown();
+void ThreadPool::stop() {
+    for (auto& queue : queues) {
+        queue->shutdown();
+    }
 }
 
 void ThreadPool::join(){

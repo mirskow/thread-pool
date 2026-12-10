@@ -5,22 +5,27 @@
 
 #include <cstddef>
 #include <functional>
-#include <thread>
-#include <vector>
-
 #include <future>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
 #include <type_traits>
 #include <utility>
-#include <stdexcept>
+#include <vector>
 
 
 class ThreadPool {
 private:
-    TaskQueue task_queue;
+    std::vector<std::unique_ptr<TaskQueue>> queues;
     std::vector<std::thread> workers;
 
-    void worker_loop();
+    std::size_t next_queue = 0;
+
+    std::mutex state_mutex;
+    bool stopping = false;
+
+    void worker_loop(std::size_t worker_id);
     void shutdown();
     void stop();
     void join();
