@@ -9,6 +9,8 @@
 #include <future>
 #include <stdexcept>
 #include <vector>
+#include <condition_variable>
+#include <unordered_set>
 
 TEST(ThreadPoolTests, RejectsZeroWorkers) {
     EXPECT_THROW(
@@ -205,4 +207,86 @@ TEST(ThreadPoolTests, ConcurrentSubmit) {
     }
 
     EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
+}
+
+TEST(ThreadPoolTests, TasksAreDistributedAcrossWorkers) {
+    constexpr std::size_t worker_count = 4;
+
+    ThreadPool pool(worker_count);
+
+    std::mutex mutex;
+    std::condition_variable condition;
+
+    std::vector<std::thread::id> worker_ids;
+
+    std::promise<void> release_promise;
+    std::shared_future<void> release = release_promise.get_future();
+
+    std::vector<std::future<void>> futures;
+
+    for (std::size_t i = 0; i < worker_count; ++i) {
+        futures.push_back(pool.submit([&] {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                worker_ids.push_back(std::this_thread::get_id());
+            }
+
+            condition.notify_one();
+
+            // Не даём воркеру перейти к следующей задаче,
+            // пока остальные воркеры не получат свою.
+            release.wait();
+        }));
+    }
+
+    bool all_started;
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+
+        all_started = condition.wait_for(
+            lock,
+            std::chrono::seconds(5),
+            [&] {
+                return worker_ids.size() == worker_count;
+            }
+        );
+    }
+
+    // Разрешаем всем задачам завершиться даже при ошибке.
+    release_promise.set_value();
+
+    for (auto& future : futures) {
+        future.get();
+    }
+
+    EXPECT_TRUE(all_started);
+
+    std::unordered_set<std::thread::id> unique_worker_ids(
+        worker_ids.begin(),
+        worker_ids.end()
+    );
+
+    EXPECT_EQ(unique_worker_ids.size(), worker_count);
+}
+
+TEST(ThreadPoolTests, ShutdownDrainsAllLocalQueues) {
+    constexpr std::size_t worker_count = 4;
+    constexpr int tasks_per_worker = 100;
+
+    std::atomic<int> counter = 0;
+
+    {
+        ThreadPool pool(worker_count);
+
+        std::vector<std::future<void>> futures;
+
+        for (int i = 0; i < worker_count * tasks_per_worker; ++i) {
+            futures.push_back(pool.submit([&counter] {
+                counter.fetch_add(1, std::memory_order_relaxed);
+            }));
+        }
+    }
+
+    EXPECT_EQ(counter.load(), worker_count * tasks_per_worker);
 }
