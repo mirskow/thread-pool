@@ -54,9 +54,17 @@ void ThreadPool::worker_loop(std::size_t worker_id) {
 bool ThreadPool::wait_for_task(std::size_t worker_id, std::function<void()>& task) {
     std::unique_lock<std::mutex> lock(work_mutex);
 
+    if (try_get_task(worker_id, task)) {
+        return true;
+    }
+
+    waiting_workers.fetch_add(1, std::memory_order_relaxed);
+
     work_condition.wait(lock, [this, worker_id, &task] {
         return try_get_task(worker_id, task) || work_stopping;
     });
+
+    waiting_workers.fetch_sub(1, std::memory_order_relaxed);
 
     return static_cast<bool>(task);
 }
@@ -97,7 +105,11 @@ bool ThreadPool::enqueue(std::function<void()> task) {
         }
     }
 
-    work_condition.notify_one();
+    const std::size_t waiting = waiting_workers.load(std::memory_order_relaxed);
+
+    if (waiting > 0) {
+        work_condition.notify_one();
+    }
 
     return true;
 }

@@ -28,6 +28,8 @@ class ThreadPool {
 private:
     std::vector<std::unique_ptr<TaskQueue>> queues;
     std::vector<std::thread> workers;
+    std::atomic<std::size_t> waiting_workers{0};
+
     SchedulingPolicy scheduling_policy;
 
     std::atomic<std::size_t> next_queue{0};
