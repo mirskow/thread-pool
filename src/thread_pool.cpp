@@ -59,7 +59,7 @@ bool ThreadPool::enqueue(std::function<void()> task) {
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(state_mutex);
+    std::shared_lock<std::shared_mutex> lock(state_mutex);
 
     if (stopping) {
         return false;
@@ -69,12 +69,12 @@ bool ThreadPool::enqueue(std::function<void()> task) {
 }
 
 TaskQueue& ThreadPool::select_queue() {
-    std::size_t selected_queue = next_queue % queues.size();
+    const std::size_t queue_index = next_queue.fetch_add(1, std::memory_order_relaxed);
+    std::size_t selected_queue = queue_index % queues.size();
 
     switch (scheduling_policy) {
         case SchedulingPolicy::RoundRobin: {
             // O(1)
-            ++next_queue;
             break;
         }
 
@@ -83,7 +83,7 @@ TaskQueue& ThreadPool::select_queue() {
             std::size_t min_size = queues[selected_queue]->size();
 
             for (std::size_t i = 1; i < queues.size(); ++i) {
-                const std::size_t index = (next_queue + i) % queues.size();
+                const std::size_t index = (queue_index + i) % queues.size();
                 const std::size_t queue_size = queues[index]->size();
 
                 if (queue_size < min_size) {
@@ -92,7 +92,6 @@ TaskQueue& ThreadPool::select_queue() {
                 }
             }
 
-            ++next_queue;
             break;
         }
     }
@@ -102,7 +101,7 @@ TaskQueue& ThreadPool::select_queue() {
 
 void ThreadPool::shutdown() {
     {
-        std::lock_guard<std::mutex> lock(state_mutex);
+        std::unique_lock<std::shared_mutex> lock(state_mutex);
 
         if (stopping) {
             return;

@@ -1,4 +1,3 @@
-
 #include <benchmark/benchmark.h>
 
 #include "tpool/thread_pool.hpp"
@@ -6,6 +5,9 @@
 #include <cstdint>
 #include <future>
 #include <vector>
+#include <atomic>
+#include <thread>
+#include <barrier>
 
 // Полезная работа, которую выполняет каждая задача
 static std::uint64_t cpu_work(
@@ -66,9 +68,65 @@ static void BM_ThreadPool(benchmark::State& state) {
     state.SetItemsProcessed(state.iterations() * task_count);
 }
 
+static void BM_ThreadPool_ConcurrentSubmit(benchmark::State& state) {
+    constexpr int tasks_per_producer = 1000;
+    constexpr int worker_count = 4;
+
+    const int producer_count = static_cast<int>(state.range(0));
+
+    ThreadPool pool(worker_count);
+
+    for (auto _ : state) {
+        state.PauseTiming();
+
+        std::barrier start_barrier(producer_count + 1);
+
+        std::vector<std::thread> producers;
+        producers.reserve(producer_count);
+
+        for (int i = 0; i < producer_count; ++i) {
+            producers.emplace_back([&pool, &start_barrier] {
+                std::vector<std::future<std::uint64_t>> futures;
+                futures.reserve(tasks_per_producer);
+
+                start_barrier.arrive_and_wait();
+
+                for (int j = 0; j < tasks_per_producer; ++j) {
+                    futures.push_back(pool.submit([j] {
+                        return cpu_work(j, 1000);
+                    }));
+                }
+
+                for (auto& future : futures) {
+                    future.get();
+                }
+            });
+        }
+
+        state.ResumeTiming();
+
+        start_barrier.arrive_and_wait();
+
+        for (auto& producer : producers) {
+            producer.join();
+        }
+    }
+
+    state.SetItemsProcessed(
+        state.iterations() * producer_count * tasks_per_producer
+    );
+}
+
 BENCHMARK(BM_Sequential)->UseRealTime();
 
 BENCHMARK(BM_ThreadPool)
+    ->Arg(1)
+    ->Arg(2)
+    ->Arg(4)
+    ->Arg(8)
+    ->UseRealTime();
+
+BENCHMARK(BM_ThreadPool_ConcurrentSubmit)
     ->Arg(1)
     ->Arg(2)
     ->Arg(4)

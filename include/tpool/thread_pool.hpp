@@ -13,6 +13,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include <shared_mutex>
+#include <atomic>
 
 
 enum class SchedulingPolicy {
@@ -27,9 +29,9 @@ private:
     std::vector<std::thread> workers;
     SchedulingPolicy scheduling_policy;
 
-    std::size_t next_queue = 0;
+    std::atomic<std::size_t> next_queue{0};
 
-    std::mutex state_mutex;
+    std::shared_mutex state_mutex;
     bool stopping = false;
 
     void worker_loop(std::size_t worker_id);

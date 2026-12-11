@@ -290,3 +290,36 @@ TEST(ThreadPoolTests, ShutdownDrainsAllLocalQueues) {
 
     EXPECT_EQ(counter.load(), worker_count * tasks_per_worker);
 }
+
+TEST(ThreadPoolTest, HandlesConcurrentSubmissions) {
+    constexpr int producer_count = 8;
+    constexpr int tasks_per_producer = 1000;
+
+    ThreadPool pool(4);
+
+    std::atomic<int> counter{0};
+    std::vector<std::thread> producers;
+
+    for (int i = 0; i < producer_count; ++i) {
+        producers.emplace_back([&pool, &counter] {
+            std::vector<std::future<void>> futures;
+            futures.reserve(tasks_per_producer);
+
+            for (int j = 0; j < tasks_per_producer; ++j) {
+                futures.push_back(pool.submit([&counter] {
+                    counter.fetch_add(1, std::memory_order_relaxed);
+                }));
+            }
+
+            for (auto& future : futures) {
+                future.get();
+            }
+        });
+    }
+
+    for (auto& producer : producers) {
+        producer.join();
+    }
+
+    EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
+}
