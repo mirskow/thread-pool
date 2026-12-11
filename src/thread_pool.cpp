@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <utility>
 #include <iostream>
+#include <algorithm>
 
 ThreadPool::ThreadPool(std::size_t thread_count, SchedulingPolicy policy) 
     : scheduling_policy(policy)
@@ -33,25 +34,48 @@ ThreadPool::~ThreadPool() {
 }
 
 void ThreadPool::worker_loop(std::size_t worker_id) {
-    TaskQueue& queue = *queues[worker_id];
-
     while (true) {
         std::function<void()> task;
 
-        if (!queue.wait_and_pop(task)) {
+        if (!wait_for_task(worker_id, task)) {
             return;
         }
 
-        if (task) {
-            try {
-                task();
-            } catch (const std::exception& e) {
-                std::cerr << "Task execution failed: " << e.what() << '\n';
-            } catch (...) {
-                std::cerr << "Task execution failed: unknown exception\n";
-            }
+        try {
+            task();
+        } catch (const std::exception& e) {
+            std::cerr << "Task execution failed: " << e.what() << '\n';
+        } catch (...) {
+            std::cerr << "Task execution failed: unknown exception\n";
         }
     }
+}
+
+bool ThreadPool::wait_for_task(std::size_t worker_id, std::function<void()>& task) {
+    std::unique_lock<std::mutex> lock(work_mutex);
+
+    work_condition.wait(lock, [this, worker_id, &task] {
+        return try_get_task(worker_id, task) || work_stopping;
+    });
+
+    return static_cast<bool>(task);
+}
+
+bool ThreadPool::try_get_task(std::size_t worker_id, std::function<void()>& task) {
+    if (queues[worker_id]->try_pop(task)) {
+        return true;
+    }
+
+    for (std::size_t i = 1; i < queues.size(); ++i) {
+        const std::size_t queue_index =
+            (worker_id + i) % queues.size();
+
+        if (queues[queue_index]->try_pop(task)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool ThreadPool::enqueue(std::function<void()> task) {
@@ -65,7 +89,17 @@ bool ThreadPool::enqueue(std::function<void()> task) {
         return false;
     }
 
-    return select_queue().push(std::move(task));
+    {
+        std::lock_guard<std::mutex> work_lock(work_mutex);
+
+        if (!select_queue().push(std::move(task))) {
+            return false;
+        }
+    }
+
+    work_condition.notify_one();
+
+    return true;
 }
 
 TaskQueue& ThreadPool::select_queue() {
@@ -109,7 +143,14 @@ void ThreadPool::shutdown() {
 
         stopping = true;
     }
-    
+
+    {
+        std::lock_guard<std::mutex> lock(work_mutex);
+        work_stopping = true;
+    }
+
+    work_condition.notify_all();
+
     stop();
     join();
 }

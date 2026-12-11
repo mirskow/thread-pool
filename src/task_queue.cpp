@@ -35,6 +35,19 @@ bool TaskQueue::wait_and_pop(std::function<void()>& task) {
 
     return true;
 }
+
+bool TaskQueue::try_pop(std::function<void()>& task) {
+    std::lock_guard<std::mutex> lock{queue_mutex};
+
+    if (tasks.empty()) {
+        return false;
+    }
+
+    task = std::move(tasks.front());
+    tasks.pop();
+
+    return true;
+}
     
 void TaskQueue::shutdown() {
     {

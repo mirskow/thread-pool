@@ -4,6 +4,7 @@
 #include "task_queue.hpp"
 
 #include <cstddef>
+#include <condition_variable>
 #include <functional>
 #include <future>
 #include <memory>
@@ -34,10 +35,17 @@ private:
     std::shared_mutex state_mutex;
     bool stopping = false;
 
+    std::mutex work_mutex;
+    std::condition_variable work_condition;
+    bool work_stopping = false;
+
     void worker_loop(std::size_t worker_id);
     bool enqueue(std::function<void()> task);
     TaskQueue& select_queue();
-    
+
+    bool try_get_task(std::size_t worker_id, std::function<void()>& task);
+    bool wait_for_task(std::size_t worker_id, std::function<void()>& task);
+
     void shutdown();
     void stop();
     void join();

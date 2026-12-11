@@ -17,6 +17,8 @@ private:
 public:
     bool push(std::function<void()> task);
     bool wait_and_pop(std::function<void()>& task);
+    bool try_pop(std::function<void()>& task);
+    
     void shutdown();
     std::size_t size() const;
     bool empty() const;
