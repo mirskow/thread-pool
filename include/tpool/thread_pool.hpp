@@ -15,10 +15,17 @@
 #include <vector>
 
 
+enum class SchedulingPolicy {
+    RoundRobin,
+    LeastLoaded
+};
+
+
 class ThreadPool {
 private:
     std::vector<std::unique_ptr<TaskQueue>> queues;
     std::vector<std::thread> workers;
+    SchedulingPolicy scheduling_policy;
 
     std::size_t next_queue = 0;
 
@@ -26,18 +33,14 @@ private:
     bool stopping = false;
 
     void worker_loop(std::size_t worker_id);
+    bool enqueue(std::function<void()> task);
+    TaskQueue& select_queue();
+    
     void shutdown();
     void stop();
     void join();
 public:
-    explicit ThreadPool(std::size_t thread_count);
-
-    ~ThreadPool();
-
-    ThreadPool(const ThreadPool&) = delete;
-    ThreadPool& operator=(const ThreadPool&) = delete;
-
-    bool enqueue(std::function<void()> task);
+    explicit ThreadPool(std::size_t thread_count, SchedulingPolicy policy = SchedulingPolicy::RoundRobin);
 
     template <typename Function, typename... Args>
     auto submit(Function&& function, Args&&... args)
@@ -62,6 +65,11 @@ public:
 
         return result;
     }
+
+
+    ~ThreadPool();
+    ThreadPool(const ThreadPool&) = delete;
+    ThreadPool& operator=(const ThreadPool&) = delete;
 };
 
 #endif 

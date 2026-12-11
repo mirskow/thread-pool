@@ -4,7 +4,9 @@
 #include <utility>
 #include <iostream>
 
-ThreadPool::ThreadPool(std::size_t thread_count) {
+ThreadPool::ThreadPool(std::size_t thread_count, SchedulingPolicy policy) 
+    : scheduling_policy(policy)
+{
     if (thread_count == 0) {
         throw std::invalid_argument("ThreadPool requires at least one worker");
     }
@@ -63,10 +65,39 @@ bool ThreadPool::enqueue(std::function<void()> task) {
         return false;
     }
 
-    const std::size_t index = next_queue % queues.size();
-    ++next_queue;
+    return select_queue().push(std::move(task));
+}
 
-    return queues[index]->push(std::move(task));
+TaskQueue& ThreadPool::select_queue() {
+    std::size_t selected_queue = next_queue % queues.size();
+
+    switch (scheduling_policy) {
+        case SchedulingPolicy::RoundRobin: {
+            // O(1)
+            ++next_queue;
+            break;
+        }
+
+        case SchedulingPolicy::LeastLoaded: {
+            // O(N)
+            std::size_t min_size = queues[selected_queue]->size();
+
+            for (std::size_t i = 1; i < queues.size(); ++i) {
+                const std::size_t index = (next_queue + i) % queues.size();
+                const std::size_t queue_size = queues[index]->size();
+
+                if (queue_size < min_size) {
+                    min_size = queue_size;
+                    selected_queue = index;
+                }
+            }
+
+            ++next_queue;
+            break;
+        }
+    }
+
+    return *queues[selected_queue];
 }
 
 void ThreadPool::shutdown() {
