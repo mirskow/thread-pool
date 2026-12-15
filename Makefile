@@ -2,7 +2,7 @@ BUILD_DIR := build
 CMAKE := cmake
 BENCHMARK := $(BUILD_DIR)/benchmarks/thread_pool_benchmarks
 
-.PHONY: all configure build test benchmark clean
+.PHONY: all configure build test benchmark tsan asan clean
 
 all: build test
 
@@ -19,5 +19,15 @@ benchmark: build
 	$(BENCHMARK) --benchmark_repetitions=10 \
 		--benchmark_report_aggregates_only=true
 
+tsan:
+	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSANITIZE_THREAD=ON -DBUILD_BENCHMARKS=OFF
+	$(CMAKE) --build build-tsan -j
+	ctest --test-dir build-tsan --output-on-failure
+
+asan:
+	$(CMAKE) -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSANITIZE_ADDRESS=ON -DBUILD_BENCHMARKS=OFF
+	$(CMAKE) --build build-asan -j
+	ctest --test-dir build-asan --output-on-failure
+
 clean:
-	$(CMAKE) -E rm -rf $(BUILD_DIR)
+	$(CMAKE) -E rm -rf $(BUILD_DIR) build-tsan build-asan

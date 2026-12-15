@@ -3,116 +3,69 @@
 #include "tpool/task_queue.hpp"
 
 #include <functional>
+#include <vector>
 
-#include <chrono>
-#include <future>
-#include <thread>
-
-// Проверяем, что push() добавляет задачу,
-// а wait_and_pop() успешно извлекает её.
-TEST(TaskQueueTests, PushAndPopTask) {
+TEST(TaskQueueTests, PushAndTryPop) {
     TaskQueue queue;
-
     bool executed = false;
 
-    std::function<void()> task = [&executed] {
-        executed = true;
-    };
+    EXPECT_TRUE(queue.push([&executed] { executed = true; }));
 
-    EXPECT_TRUE(queue.push(task));
+    std::function<void()> received;
+    ASSERT_TRUE(queue.try_pop(received));
+    ASSERT_TRUE(received);
 
-    std::function<void()> received_task;
-
-    EXPECT_TRUE(queue.wait_and_pop(received_task));
-
-    ASSERT_TRUE(received_task);
-
-    received_task();
-
+    received();
     EXPECT_TRUE(executed);
 }
 
-
-// Проверяем, что wait_and_pop() ожидает появления задачи.
-TEST(TaskQueueTests, WaitsForTask) {
+TEST(TaskQueueTests, TryPopOnEmptyQueueReturnsFalse) {
     TaskQueue queue;
+    std::function<void()> task;
 
-    auto future = std::async(std::launch::async, [&queue] {
-        std::function<void()> task;
-        return queue.wait_and_pop(task);
-    });
-
-    // Пока задача не добавлена, извлечение не должно завершиться.
-    EXPECT_EQ(
-        future.wait_for(std::chrono::milliseconds(100)),
-        std::future_status::timeout
-    );
-
-    // Добавляем задачу — ожидающий поток должен разблокироваться.
-    EXPECT_TRUE(queue.push([] {}));
-
-    EXPECT_EQ(
-        future.wait_for(std::chrono::seconds(2)),
-        std::future_status::ready
-    );
-
-    EXPECT_TRUE(future.get());
+    EXPECT_FALSE(queue.try_pop(task));
+    EXPECT_FALSE(task);
 }
 
-// Остановка пустой очереди
-TEST(TaskQueueTests, ShutdownWakesWaitingThread) {
+// Фиксируем текущий порядок FIFO. На этапе с work stealing он
+// осознанно изменится для "своих" задач воркера (LIFO).
+TEST(TaskQueueTests, PreservesFifoOrder) {
     TaskQueue queue;
+    std::vector<int> order;
 
-    auto future = std::async(std::launch::async, [&queue] {
-        std::function<void()> task;
-        return queue.wait_and_pop(task);
-    });
+    for (int i = 0; i < 3; ++i) {
+        queue.push([&order, i] { order.push_back(i); });
+    }
 
-    EXPECT_EQ(
-        future.wait_for(std::chrono::milliseconds(100)),
-        std::future_status::timeout
-    );
+    std::function<void()> task;
+    while (queue.try_pop(task)) {
+        task();
+    }
 
-    queue.shutdown();
-
-    ASSERT_EQ(
-        future.wait_for(std::chrono::seconds(2)),
-        std::future_status::ready
-    );
-
-    EXPECT_FALSE(future.get());
+    EXPECT_EQ(order, (std::vector<int>{0, 1, 2}));
 }
 
-
-// Обработка оставшихся задач после остановки
+// После shutdown уже лежащие в очереди задачи остаются доступными.
 TEST(TaskQueueTests, ShutdownPreservesQueuedTasks) {
     TaskQueue queue;
-
     int executed = 0;
 
-    queue.push([&executed] {
-        ++executed;
-    });
-
-    queue.push([&executed] {
-        ++executed;
-    });
+    queue.push([&executed] { ++executed; });
+    queue.push([&executed] { ++executed; });
 
     queue.shutdown();
 
     std::function<void()> task;
 
-    EXPECT_TRUE(queue.wait_and_pop(task));
+    ASSERT_TRUE(queue.try_pop(task));
     task();
 
-    EXPECT_TRUE(queue.wait_and_pop(task));
+    ASSERT_TRUE(queue.try_pop(task));
     task();
 
-    EXPECT_FALSE(queue.wait_and_pop(task));
-
+    EXPECT_FALSE(queue.try_pop(task));
     EXPECT_EQ(executed, 2);
 }
-
 
 TEST(TaskQueueTests, RejectsTasksAfterShutdown) {
     TaskQueue queue;
@@ -121,5 +74,5 @@ TEST(TaskQueueTests, RejectsTasksAfterShutdown) {
 
     EXPECT_FALSE(queue.push([] {}));
     EXPECT_TRUE(queue.empty());
-    EXPECT_EQ(queue.size(), 0);
+    EXPECT_EQ(queue.size(), 0u);
 }
