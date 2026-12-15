@@ -3,19 +3,19 @@
 
 #include "task_queue.hpp"
 
-#include <cstddef>
+#include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
-#include <shared_mutex>
-#include <atomic>
 
 
 enum class SchedulingPolicy {
@@ -54,11 +54,25 @@ private:
 public:
     explicit ThreadPool(std::size_t thread_count, SchedulingPolicy policy = SchedulingPolicy::RoundRobin);
 
+    // Fire-and-forget: без future и packaged_task, самый дешёвый путь.
+    // Исключение из задачи вызывающему не вернуть: воркер его залогирует.
+    void post(std::function<void()> task) {
+        if (!task) {
+            throw std::invalid_argument("ThreadPool::post: empty task");
+        }
+
+        if (!enqueue(std::move(task))) {
+            throw std::runtime_error("ThreadPool is stopped");
+        }
+    }
+
+    // Аргументы копируются/перемещаются внутрь задачи (как в std::thread).
+    // Для передачи по ссылке используйте std::ref.
     template <typename Function, typename... Args>
-    auto submit(Function&& function, Args&&... args)
-        -> std::future<std::invoke_result_t<Function, Args...>>
+    [[nodiscard]] auto submit(Function&& function, Args&&... args)
+        -> std::future<std::invoke_result_t<std::decay_t<Function>, std::decay_t<Args>...>>
     {
-        using Result = std::invoke_result_t<Function, Args...>;
+        using Result = std::invoke_result_t<std::decay_t<Function>, std::decay_t<Args>...>;
 
         auto task = std::make_shared<std::packaged_task<Result()>>(
             [fn = std::forward<Function>(function),
@@ -69,11 +83,7 @@ public:
 
         std::future<Result> result = task->get_future();
 
-        if (!enqueue([task] {
-            (*task)();
-        })) {
-            throw std::runtime_error("ThreadPool is stopped");
-        }
+        post([task] { (*task)(); });
 
         return result;
     }

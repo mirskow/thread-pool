@@ -11,6 +11,8 @@
 #include <vector>
 #include <condition_variable>
 #include <unordered_set>
+#include <functional>
+#include <memory>
 
 TEST(ThreadPoolTests, RejectsZeroWorkers) {
     EXPECT_THROW(
@@ -140,9 +142,7 @@ TEST(ThreadPoolTests, ShutdownDrainsQueue) {
         ThreadPool pool(4);
 
         for (int i = 0; i < task_count; ++i) {
-            pool.submit([&counter] {
-                counter.fetch_add(1);
-            });
+            pool.post([&counter] { counter.fetch_add(1); });
         }
     }
 
@@ -272,19 +272,14 @@ TEST(ThreadPoolTests, TasksAreDistributedAcrossWorkers) {
 
 TEST(ThreadPoolTests, ShutdownDrainsAllLocalQueues) {
     constexpr std::size_t worker_count = 4;
-    constexpr int tasks_per_worker = 100;
+    constexpr std::size_t tasks_per_worker = 100;
 
-    std::atomic<int> counter = 0;
+    std::atomic<std::size_t> counter = 0;
 
     {
         ThreadPool pool(worker_count);
-
-        std::vector<std::future<void>> futures;
-
-        for (int i = 0; i < worker_count * tasks_per_worker; ++i) {
-            futures.push_back(pool.submit([&counter] {
-                counter.fetch_add(1, std::memory_order_relaxed);
-            }));
+        for (std::size_t i = 0; i < worker_count * tasks_per_worker; ++i) {
+            pool.post([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
         }
     }
 
@@ -322,4 +317,66 @@ TEST(ThreadPoolTest, HandlesConcurrentSubmissions) {
     }
 
     EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
+}
+
+// --- Этап 1: аргументы submit ---
+
+TEST(ThreadPoolTests, SubmitWithStdRef) {
+    ThreadPool pool(4);
+    int a = 0;
+    pool.submit([](int& x) { ++x; }, std::ref(a)).get();
+    EXPECT_EQ(a, 1);
+}
+
+TEST(ThreadPoolTests, SubmitWithArguments) {
+    ThreadPool pool(4);
+    auto f = pool.submit([](int x, int y) { return x + y; }, 2, 3);
+    EXPECT_EQ(f.get(), 5);
+}
+
+TEST(ThreadPoolTests, SubmitWithMoveOnlyArgument) {
+    ThreadPool pool(4);
+    auto f = pool.submit([](std::unique_ptr<int> p) { return *p; },
+                         std::make_unique<int>(7));
+    EXPECT_EQ(f.get(), 7);
+}
+
+// --- Этап 2: post ---
+
+TEST(ThreadPoolTests, PostExecutesTask) {
+    std::atomic<int> counter = 0;
+    {
+        ThreadPool pool(2);
+        for (int i = 0; i < 100; ++i) {
+            pool.post([&counter] { counter.fetch_add(1); });
+        }
+    }
+    EXPECT_EQ(counter.load(), 100);
+}
+
+TEST(ThreadPoolTests, PostRejectsEmptyTask) {
+    ThreadPool pool(1);
+    EXPECT_THROW(pool.post(std::function<void()>{}), std::invalid_argument);
+}
+
+TEST(ThreadPoolTests, WorkerSurvivesThrowingPostedTask) {
+    ThreadPool pool(1);
+    pool.post([] { throw std::runtime_error("boom"); });  // воркер залогирует в cerr
+    EXPECT_EQ(pool.submit([] { return 7; }).get(), 7);
+}
+
+// Задача, ставящая другую задачу. promise/future объявлены ДО пула,
+// чтобы пул (и его потоки) уничтожался раньше них.
+TEST(ThreadPoolTests, TaskCanPostTask) {
+    std::promise<int> done;
+    auto result = done.get_future();
+
+    ThreadPool pool(2);
+
+    pool.post([&pool, &done] {
+        pool.post([&done] { done.set_value(42); });
+    });
+
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(result.get(), 42);
 }
