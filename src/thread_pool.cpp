@@ -51,22 +51,31 @@ void ThreadPool::worker_loop(std::size_t worker_id) {
     }
 }
 
-bool ThreadPool::wait_for_task(std::size_t worker_id, std::move_only_function<void()>& task) {
-    std::unique_lock<std::mutex> lock(work_mutex);
+bool ThreadPool::wait_for_task(
+    std::size_t worker_id,
+    std::move_only_function<void()>& task
+) {
+    while (true) {
+        if (try_get_task(worker_id, task)) {
+            return true;
+        }
 
-    if (try_get_task(worker_id, task)) {
-        return true;
+        if (stopping.load(std::memory_order_acquire)) {
+            return false;
+        }
+
+        const std::size_t epoch = work_epoch.load(std::memory_order_acquire);
+
+        if (try_get_task(worker_id, task)) {
+            return true;
+        }
+
+        if (stopping.load(std::memory_order_acquire)) {
+            return false;
+        }
+
+        work_epoch.wait(epoch, std::memory_order_acquire);
     }
-
-    waiting_workers.fetch_add(1, std::memory_order_relaxed);
-
-    work_condition.wait(lock, [this, worker_id, &task] {
-        return try_get_task(worker_id, task) || work_stopping;
-    });
-
-    waiting_workers.fetch_sub(1, std::memory_order_relaxed);
-
-    return static_cast<bool>(task);
 }
 
 bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<void()>& task) {
@@ -87,29 +96,16 @@ bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<voi
 }
 
 bool ThreadPool::enqueue(std::move_only_function<void()> task) {
-    if (!task) {
+    if (!task || stopping.load(std::memory_order_acquire)) {
         return false;
     }
 
-    std::shared_lock<std::shared_mutex> lock(state_mutex);
-
-    if (stopping) {
+    if (!select_queue().push(std::move(task))) {
         return false;
     }
 
-    {
-        std::lock_guard<std::mutex> work_lock(work_mutex);
-
-        if (!select_queue().push(std::move(task))) {
-            return false;
-        }
-    }
-
-    const std::size_t waiting = waiting_workers.load(std::memory_order_relaxed);
-
-    if (waiting > 0) {
-        work_condition.notify_one();
-    }
+    work_epoch.fetch_add(1, std::memory_order_release);
+    work_epoch.notify_one();
 
     return true;
 }
@@ -146,24 +142,13 @@ TaskQueue& ThreadPool::select_queue() {
 }
 
 void ThreadPool::shutdown() {
-    {
-        std::unique_lock<std::shared_mutex> lock(state_mutex);
-
-        if (stopping) {
-            return;
-        }
-
-        stopping = true;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(work_mutex);
-        work_stopping = true;
-    }
-
-    work_condition.notify_all();
-
     stop();
+
+    stopping.exchange(true, std::memory_order_acq_rel);
+    
+    work_epoch.fetch_add(1, std::memory_order_release);
+    work_epoch.notify_all();
+
     join();
 }
 

@@ -4,13 +4,10 @@
 #include "task_queue.hpp"
 
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <functional>
 #include <future>
 #include <memory>
-#include <mutex>
-#include <shared_mutex>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -28,18 +25,13 @@ class ThreadPool {
 private:
     std::vector<std::unique_ptr<TaskQueue>> queues;
     std::vector<std::thread> workers;
-    std::atomic<std::size_t> waiting_workers{0};
 
     SchedulingPolicy scheduling_policy;
 
     std::atomic<std::size_t> next_queue{0};
 
-    std::shared_mutex state_mutex;
-    bool stopping = false;
-
-    std::mutex work_mutex;
-    std::condition_variable work_condition;
-    bool work_stopping = false;
+    std::atomic<bool> stopping{false};
+    std::atomic<std::size_t> work_epoch{0};
 
     void worker_loop(std::size_t worker_id);
     bool enqueue(std::move_only_function<void()> task);
