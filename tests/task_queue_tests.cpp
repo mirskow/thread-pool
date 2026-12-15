@@ -11,7 +11,7 @@ TEST(TaskQueueTests, PushAndTryPop) {
 
     EXPECT_TRUE(queue.push([&executed] { executed = true; }));
 
-    std::function<void()> received;
+    std::move_only_function<void()> received;
     ASSERT_TRUE(queue.try_pop(received));
     ASSERT_TRUE(received);
 
@@ -21,7 +21,7 @@ TEST(TaskQueueTests, PushAndTryPop) {
 
 TEST(TaskQueueTests, TryPopOnEmptyQueueReturnsFalse) {
     TaskQueue queue;
-    std::function<void()> task;
+    std::move_only_function<void()> task;
 
     EXPECT_FALSE(queue.try_pop(task));
     EXPECT_FALSE(task);
@@ -37,7 +37,7 @@ TEST(TaskQueueTests, PreservesFifoOrder) {
         queue.push([&order, i] { order.push_back(i); });
     }
 
-    std::function<void()> task;
+    std::move_only_function<void()> task;
     while (queue.try_pop(task)) {
         task();
     }
@@ -55,7 +55,7 @@ TEST(TaskQueueTests, ShutdownPreservesQueuedTasks) {
 
     queue.shutdown();
 
-    std::function<void()> task;
+    std::move_only_function<void()> task;
 
     ASSERT_TRUE(queue.try_pop(task));
     task();

@@ -35,7 +35,7 @@ ThreadPool::~ThreadPool() {
 
 void ThreadPool::worker_loop(std::size_t worker_id) {
     while (true) {
-        std::function<void()> task;
+        std::move_only_function<void()> task;
 
         if (!wait_for_task(worker_id, task)) {
             return;
@@ -51,7 +51,7 @@ void ThreadPool::worker_loop(std::size_t worker_id) {
     }
 }
 
-bool ThreadPool::wait_for_task(std::size_t worker_id, std::function<void()>& task) {
+bool ThreadPool::wait_for_task(std::size_t worker_id, std::move_only_function<void()>& task) {
     std::unique_lock<std::mutex> lock(work_mutex);
 
     if (try_get_task(worker_id, task)) {
@@ -69,7 +69,7 @@ bool ThreadPool::wait_for_task(std::size_t worker_id, std::function<void()>& tas
     return static_cast<bool>(task);
 }
 
-bool ThreadPool::try_get_task(std::size_t worker_id, std::function<void()>& task) {
+bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<void()>& task) {
     if (queues[worker_id]->try_pop(task)) {
         return true;
     }
@@ -86,7 +86,7 @@ bool ThreadPool::try_get_task(std::size_t worker_id, std::function<void()>& task
     return false;
 }
 
-bool ThreadPool::enqueue(std::function<void()> task) {
+bool ThreadPool::enqueue(std::move_only_function<void()> task) {
     if (!task) {
         return false;
     }

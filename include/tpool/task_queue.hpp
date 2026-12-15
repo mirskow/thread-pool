@@ -5,17 +5,16 @@
 #include <functional>
 #include <queue>
 #include <mutex>
-#include <condition_variable>
 
 class TaskQueue {
 private:
-    std::queue<std::function<void()>> tasks;
+    std::queue<std::move_only_function<void()>> tasks;
     mutable std::mutex queue_mutex;
     bool stopping = false;
 
 public:
-    bool push(std::function<void()> task);
-    bool try_pop(std::function<void()>& task);
+    bool push(std::move_only_function<void()> task);
+    bool try_pop(std::move_only_function<void()>& task);
     
     void shutdown();
     std::size_t size() const;

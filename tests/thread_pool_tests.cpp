@@ -319,8 +319,6 @@ TEST(ThreadPoolTest, HandlesConcurrentSubmissions) {
     EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
 }
 
-// --- Этап 1: аргументы submit ---
-
 TEST(ThreadPoolTests, SubmitWithStdRef) {
     ThreadPool pool(4);
     int a = 0;
@@ -341,7 +339,17 @@ TEST(ThreadPoolTests, SubmitWithMoveOnlyArgument) {
     EXPECT_EQ(f.get(), 7);
 }
 
-// --- Этап 2: post ---
+TEST(ThreadPoolTests, SubmitAcceptsMoveOnlyCallable) {
+    ThreadPool pool(1);
+
+    auto value = std::make_unique<int>(42);
+
+    auto future = pool.submit([value = std::move(value)] {
+        return *value;
+    });
+
+    EXPECT_EQ(future.get(), 42);
+}
 
 TEST(ThreadPoolTests, PostExecutesTask) {
     std::atomic<int> counter = 0;
@@ -356,7 +364,10 @@ TEST(ThreadPoolTests, PostExecutesTask) {
 
 TEST(ThreadPoolTests, PostRejectsEmptyTask) {
     ThreadPool pool(1);
-    EXPECT_THROW(pool.post(std::function<void()>{}), std::invalid_argument);
+    EXPECT_THROW(
+        pool.post(std::move_only_function<void()>{}), 
+        std::invalid_argument
+    );
 }
 
 TEST(ThreadPoolTests, WorkerSurvivesThrowingPostedTask) {
@@ -365,8 +376,6 @@ TEST(ThreadPoolTests, WorkerSurvivesThrowingPostedTask) {
     EXPECT_EQ(pool.submit([] { return 7; }).get(), 7);
 }
 
-// Задача, ставящая другую задачу. promise/future объявлены ДО пула,
-// чтобы пул (и его потоки) уничтожался раньше них.
 TEST(ThreadPoolTests, TaskCanPostTask) {
     std::promise<int> done;
     auto result = done.get_future();
@@ -379,4 +388,19 @@ TEST(ThreadPoolTests, TaskCanPostTask) {
 
     ASSERT_EQ(result.wait_for(std::chrono::seconds(5)), std::future_status::ready);
     EXPECT_EQ(result.get(), 42);
+}
+
+TEST(ThreadPoolTests, PostAcceptsMoveOnlyCallable) {
+    ThreadPool pool(1);
+
+    auto value = std::make_unique<int>(42);
+
+    std::promise<int> promise;
+    auto future = promise.get_future();
+
+    pool.post([value = std::move(value), &promise] {
+        promise.set_value(*value);
+    });
+
+    EXPECT_EQ(future.get(), 42);
 }

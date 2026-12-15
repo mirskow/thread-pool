@@ -3,7 +3,7 @@
 #include <utility>
 #include <mutex>
 
-bool TaskQueue::push(std::function<void()> task) {
+bool TaskQueue::push(std::move_only_function<void()> task) {
     std::lock_guard<std::mutex> lock{queue_mutex};
 
     if (stopping) {
@@ -14,7 +14,7 @@ bool TaskQueue::push(std::function<void()> task) {
     return true;
 }
 
-bool TaskQueue::try_pop(std::function<void()>& task) {
+bool TaskQueue::try_pop(std::move_only_function<void()>& task) {
     std::lock_guard<std::mutex> lock{queue_mutex};
 
     if (tasks.empty()) {

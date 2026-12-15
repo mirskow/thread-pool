@@ -42,11 +42,11 @@ private:
     bool work_stopping = false;
 
     void worker_loop(std::size_t worker_id);
-    bool enqueue(std::function<void()> task);
+    bool enqueue(std::move_only_function<void()> task);
     TaskQueue& select_queue();
 
-    bool try_get_task(std::size_t worker_id, std::function<void()>& task);
-    bool wait_for_task(std::size_t worker_id, std::function<void()>& task);
+    bool try_get_task(std::size_t worker_id, std::move_only_function<void()>& task);
+    bool wait_for_task(std::size_t worker_id, std::move_only_function<void()>& task);
 
     void shutdown();
     void stop();
@@ -56,7 +56,7 @@ public:
 
     // Fire-and-forget: без future и packaged_task, самый дешёвый путь.
     // Исключение из задачи вызывающему не вернуть: воркер его залогирует.
-    void post(std::function<void()> task) {
+    void post(std::move_only_function<void()> task) {
         if (!task) {
             throw std::invalid_argument("ThreadPool::post: empty task");
         }
@@ -66,24 +66,30 @@ public:
         }
     }
 
-    // Аргументы копируются/перемещаются внутрь задачи (как в std::thread).
-    // Для передачи по ссылке используйте std::ref.
     template <typename Function, typename... Args>
     [[nodiscard]] auto submit(Function&& function, Args&&... args)
-        -> std::future<std::invoke_result_t<std::decay_t<Function>, std::decay_t<Args>...>>
+        -> std::future<std::invoke_result_t<
+            std::decay_t<Function>&&, 
+            std::decay_t<Args>&&...
+        >>
     {
-        using Result = std::invoke_result_t<std::decay_t<Function>, std::decay_t<Args>...>;
+        using Result = std::invoke_result_t<
+            std::decay_t<Function>&&, 
+            std::decay_t<Args>&&...
+        >;
 
-        auto task = std::make_shared<std::packaged_task<Result()>>(
+        std::packaged_task<Result()> task(
             [fn = std::forward<Function>(function),
             ...args = std::forward<Args>(args)]() mutable {
                 return std::invoke(std::move(fn), std::move(args)...);
             }
         );
 
-        std::future<Result> result = task->get_future();
+        std::future<Result> result = task.get_future();
 
-        post([task] { (*task)(); });
+        post([task = std::move(task)]() mutable {
+            task();
+        });
 
         return result;
     }
@@ -94,4 +100,4 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
 };
 
-#endif 
+#endif
