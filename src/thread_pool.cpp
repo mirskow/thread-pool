@@ -87,7 +87,7 @@ bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<voi
         const std::size_t queue_index =
             (worker_id + i) % queues.size();
 
-        if (queues[queue_index]->try_pop(task)) {
+        if (queues[queue_index]->try_steal(task)) {
             return true;
         }
     }

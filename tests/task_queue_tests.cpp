@@ -1,3 +1,4 @@
+
 #include <gtest/gtest.h>
 
 #include "tpool/task_queue.hpp"
@@ -9,7 +10,7 @@ TEST(TaskQueueTests, PushAndTryPop) {
     TaskQueue queue;
     bool executed = false;
 
-    EXPECT_TRUE(queue.push([&executed] { executed = true; }));
+    ASSERT_TRUE(queue.push([&executed] { executed = true; }));
 
     std::move_only_function<void()> received;
     ASSERT_TRUE(queue.try_pop(received));
@@ -27,14 +28,20 @@ TEST(TaskQueueTests, TryPopOnEmptyQueueReturnsFalse) {
     EXPECT_FALSE(task);
 }
 
-// Фиксируем текущий порядок FIFO. На этапе с work stealing он
-// осознанно изменится для "своих" задач воркера (LIFO).
-TEST(TaskQueueTests, PreservesFifoOrder) {
+TEST(TaskQueueTests, TryStealOnEmptyQueueReturnsFalse) {
+    TaskQueue queue;
+    std::move_only_function<void()> task;
+
+    EXPECT_FALSE(queue.try_steal(task));
+    EXPECT_FALSE(task);
+}
+
+TEST(TaskQueueTests, PreservesLifoOrderForOwner) {
     TaskQueue queue;
     std::vector<int> order;
 
     for (int i = 0; i < 3; ++i) {
-        queue.push([&order, i] { order.push_back(i); });
+        ASSERT_TRUE(queue.push([&order, i] { order.push_back(i); }));
     }
 
     std::move_only_function<void()> task;
@@ -42,16 +49,31 @@ TEST(TaskQueueTests, PreservesFifoOrder) {
         task();
     }
 
+    EXPECT_EQ(order, (std::vector<int>{2, 1, 0}));
+}
+
+TEST(TaskQueueTests, PreservesFifoOrderForStealing) {
+    TaskQueue queue;
+    std::vector<int> order;
+
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(queue.push([&order, i] { order.push_back(i); }));
+    }
+
+    std::move_only_function<void()> task;
+    while (queue.try_steal(task)) {
+        task();
+    }
+
     EXPECT_EQ(order, (std::vector<int>{0, 1, 2}));
 }
 
-// После shutdown уже лежащие в очереди задачи остаются доступными.
 TEST(TaskQueueTests, ShutdownPreservesQueuedTasks) {
     TaskQueue queue;
     int executed = 0;
 
-    queue.push([&executed] { ++executed; });
-    queue.push([&executed] { ++executed; });
+    ASSERT_TRUE(queue.push([&executed] { ++executed; }));
+    ASSERT_TRUE(queue.push([&executed] { ++executed; }));
 
     queue.shutdown();
 

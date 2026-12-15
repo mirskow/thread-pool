@@ -3,18 +3,20 @@
 
 #include <cstddef>
 #include <functional>
-#include <queue>
+#include <deque>
 #include <mutex>
 
 class TaskQueue {
 private:
-    std::queue<std::move_only_function<void()>> tasks;
+    std::deque<std::move_only_function<void()>> tasks;
     mutable std::mutex queue_mutex;
     bool stopping = false;
 
 public:
     bool push(std::move_only_function<void()> task);
+    
     bool try_pop(std::move_only_function<void()>& task);
+    bool try_steal(std::move_only_function<void()>& task);
     
     void shutdown();
     std::size_t size() const;
