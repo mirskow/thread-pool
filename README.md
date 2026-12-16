@@ -1,13 +1,13 @@
 # thread-pool
 
-A simple thread pool implementation in C++20.
+Thread pool with work stealing implementation in C++23.
 
 The project implements a fixed-size thread pool that executes submitted tasks using a set of worker threads.
 
 ## Requirements
 
-- C++20 compatible compiler,
-- CMake 3.16 or newer,
+- C++23-compatible compiler with support for `std::move_only_function`,
+- CMake 3.20 or newer,
 - GNU Make,
 - CMake-compatible installation of Google Test,
 - Google Benchmark (required to build benchmarks)

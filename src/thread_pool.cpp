@@ -10,6 +10,7 @@ namespace {
     thread_local std::size_t current_worker_id = 0;
 
     thread_local std::uint64_t steal_rng_state = 0;
+    thread_local std::uint32_t tick = 0;
 
     std::uint64_t next_random() {
         steal_rng_state ^= steal_rng_state >> 12;
@@ -112,13 +113,20 @@ bool ThreadPool::wait_for_task(
 }
 
 bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<void()>& task) {
-    if (injection_queue.try_pop_fifo(task)) {
-        return true;
+    if (++tick % kInjectionCheckInterval == 0) {
+        if (injection_queue.try_pop_fifo(task)) {
+            return true;
+        }
     }
 
     if (queues[worker_id]->try_pop_local(task)) {
         return true;
     }
+
+    if (injection_queue.try_pop_fifo(task)) {
+        return true;
+    }
+
 
     if (queues.size() <= 1) {
         return false;

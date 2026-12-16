@@ -1,10 +1,11 @@
 #ifndef THREAD_POOL_HPP
 #define THREAD_POOL_HPP
 
-#include "task_queue.hpp"
+#include "tpool/task_queue.hpp"
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -17,6 +18,8 @@
 
 class ThreadPool {
 private:
+    static constexpr std::uint32_t kInjectionCheckInterval = 8;
+
     TaskQueue injection_queue;
 
     std::vector<std::unique_ptr<TaskQueue>> queues;
@@ -39,7 +42,7 @@ private:
     void join();
 public:
     void wait_idle();
-    
+
     std::size_t get_stolen_tasks() const {
         return stolen_tasks.load(std::memory_order_relaxed);
     }

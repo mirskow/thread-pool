@@ -19,8 +19,6 @@ public:
     bool try_pop_fifo(std::move_only_function<void()>& task);
     
     void shutdown();
-    std::size_t size() const;
-    bool empty() const;
 };
 
 #endif
