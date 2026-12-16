@@ -22,6 +22,8 @@ private:
     std::vector<std::unique_ptr<TaskQueue>> queues;
     std::vector<std::thread> workers;
 
+    std::atomic<std::size_t> stolen_tasks{0};
+
     std::atomic<bool> stopping{false};
     std::atomic<std::size_t> work_epoch{0};
 
@@ -35,6 +37,14 @@ private:
     void stop();
     void join();
 public:
+    std::size_t get_stolen_tasks() const {
+        return stolen_tasks.load(std::memory_order_relaxed);
+    }
+
+    void reset_stolen_tasks() {
+        stolen_tasks.store(0, std::memory_order_relaxed);
+    }
+
     explicit ThreadPool(std::size_t thread_count);
 
     // Fire-and-forget: без future и packaged_task, самый дешёвый путь.

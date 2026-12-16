@@ -130,6 +130,7 @@ bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<voi
         }
 
         if (queues[victim]->try_pop_fifo(task)) {
+            stolen_tasks.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
     }

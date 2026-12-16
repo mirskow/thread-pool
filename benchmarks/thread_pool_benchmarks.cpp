@@ -8,6 +8,7 @@
 #include <atomic>
 #include <thread>
 #include <barrier>
+#include <cstdint>
 
 // Полезная работа, которую выполняет каждая задача
 static std::uint64_t cpu_work(
@@ -175,7 +176,69 @@ static void BM_ThreadPool_SubmitOnly(benchmark::State& state) {
 }
 
 
-BENCHMARK(BM_Sequential)->UseRealTime();
+static void BM_ThreadPool_ForkJoin(benchmark::State& state) {
+    constexpr int worker_count = 4;
+    constexpr int parent_count = 4;
+    constexpr int children_per_parent = 250;
+    constexpr int work_iterations = 1000;
+
+    constexpr int total_children =
+        parent_count * children_per_parent;
+
+    ThreadPool pool(worker_count);
+    std::atomic<int> remaining{0};
+
+    std::uint64_t total_stolen = 0;
+
+    for (auto _ : state) {
+        pool.reset_stolen_tasks();
+
+        remaining.store(
+            total_children + parent_count,
+            std::memory_order_relaxed
+        );
+
+        for (int i = 0; i < parent_count; ++i) {
+            pool.post([&pool, &remaining] {
+                for (int j = 0; j < children_per_parent; ++j) {
+                    pool.post([&remaining, j] {
+                        auto result = cpu_work(j, work_iterations);
+                        benchmark::DoNotOptimize(result);
+
+                        remaining.fetch_sub(
+                            1,
+                            std::memory_order_release
+                        );
+                        remaining.notify_all();
+                    });
+                }
+
+                remaining.fetch_sub(1, std::memory_order_release);
+                remaining.notify_all();
+            });
+        }
+
+        int count = remaining.load(std::memory_order_acquire);
+
+        while (count != 0) {
+            remaining.wait(count, std::memory_order_acquire);
+            count = remaining.load(std::memory_order_acquire);
+        }
+
+        total_stolen += pool.get_stolen_tasks();
+    }
+
+    state.counters["StolenTasks"] = static_cast<double>(total_stolen) / state.iterations();
+
+    state.SetItemsProcessed(
+        state.iterations() * total_children
+    );
+}
+
+
+
+BENCHMARK(BM_Sequential)
+    ->UseRealTime();
 
 BENCHMARK(BM_ThreadPool)
     ->Arg(1)
@@ -196,4 +259,7 @@ BENCHMARK(BM_ThreadPool_SubmitOnly)
     ->Arg(2)
     ->Arg(4)
     ->Arg(8)
+    ->UseRealTime();
+
+BENCHMARK(BM_ThreadPool_ForkJoin)
     ->UseRealTime();

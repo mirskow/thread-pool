@@ -1,0 +1,17 @@
+2026-12-16T16:04:44+00:00
+Running build/benchmarks/thread_pool_benchmarks
+Run on (4 X 2995.2 MHz CPU s)
+CPU Caches:
+  L1 Data 48 KiB (x4)
+  L1 Instruction 64 KiB (x4)
+  L2 Unified 2048 KiB (x4)
+  L3 Unified 18432 KiB (x4)
+Load Average: 1.61, 1.52, 1.44
+***WARNING*** Library was built as DEBUG. Timings may be affected.
+--------------------------------------------------------------------------------------------------
+Benchmark                                        Time             CPU   Iterations UserCounters...
+--------------------------------------------------------------------------------------------------
+BM_ThreadPool_ForkJoin/real_time_mean       632930 ns       253372 ns           30 StolenTasks=173.736 items_per_second=1.59866M/s
+BM_ThreadPool_ForkJoin/real_time_median     605033 ns       259379 ns           30 StolenTasks=171.324 items_per_second=1.65281M/s
+BM_ThreadPool_ForkJoin/real_time_stddev      77854 ns        35964 ns           30 StolenTasks=9.9661 items_per_second=159.029k/s
+BM_ThreadPool_ForkJoin/real_time_cv          12.30 %         14.19 %            30 StolenTasks=5.74% items_per_second=9.95%
