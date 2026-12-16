@@ -23,6 +23,7 @@ private:
     std::vector<std::thread> workers;
 
     std::atomic<std::size_t> stolen_tasks{0};
+    std::atomic<std::size_t> pending{0};
 
     std::atomic<bool> stopping{false};
     std::atomic<std::size_t> work_epoch{0};
@@ -37,6 +38,8 @@ private:
     void stop();
     void join();
 public:
+    void wait_idle();
+    
     std::size_t get_stolen_tasks() const {
         return stolen_tasks.load(std::memory_order_relaxed);
     }

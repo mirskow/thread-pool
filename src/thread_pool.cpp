@@ -73,6 +73,12 @@ void ThreadPool::worker_loop(std::size_t worker_id) {
         } catch (...) {
             std::cerr << "Task execution failed: unknown exception\n";
         }
+
+        task = nullptr;
+
+        if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            pending.notify_all();
+        }
     }
 
     current_pool = nullptr;
@@ -88,7 +94,7 @@ bool ThreadPool::wait_for_task(
         }
 
         if (stopping.load(std::memory_order_acquire)) {
-            return false;
+            return try_get_task(worker_id, task);
         }
 
         const std::size_t epoch = work_epoch.load(std::memory_order_acquire);
@@ -98,7 +104,7 @@ bool ThreadPool::wait_for_task(
         }
 
         if (stopping.load(std::memory_order_acquire)) {
-            return false;
+            return try_get_task(worker_id, task);
         }
 
         work_epoch.wait(epoch, std::memory_order_acquire);
@@ -119,15 +125,11 @@ bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<voi
     }
 
     const std::size_t victim_count = queues.size() - 1;
-
-    const std::size_t first_victim = (worker_id + 1 + next_random() % victim_count) % queues.size();
+    const std::size_t start = next_random() % victim_count;
 
     for (std::size_t i = 0; i < victim_count; ++i) {
-        const std::size_t victim = (first_victim + i) % queues.size();
-
-        if (victim == worker_id) {
-            continue;
-        }
+        const std::size_t index = (start + i) % victim_count;
+        const std::size_t victim = index >= worker_id ? index + 1 : index;
 
         if (queues[victim]->try_pop_fifo(task)) {
             stolen_tasks.fetch_add(1, std::memory_order_relaxed);
@@ -149,8 +151,22 @@ bool ThreadPool::enqueue(std::move_only_function<void()> task) {
         target_queue = queues[current_worker_id].get();
     }
 
-    if (!target_queue->push(std::move(task))) {
-        return false;
+    pending.fetch_add(1, std::memory_order_relaxed);
+
+    try {
+        if (!target_queue->push(std::move(task))) {
+            if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                pending.notify_all();
+            }
+
+            return false;
+        }
+    } catch (...) {
+        if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            pending.notify_all();
+        }
+
+        throw;
     }
 
     work_epoch.fetch_add(1, std::memory_order_release);
@@ -159,10 +175,21 @@ bool ThreadPool::enqueue(std::move_only_function<void()> task) {
     return true;
 }
 
+void ThreadPool::wait_idle() {
+    std::size_t count = pending.load(std::memory_order_acquire);
+
+    while (count != 0) {
+        pending.wait(count, std::memory_order_acquire);
+        count = pending.load(std::memory_order_acquire);
+    }
+}
+
 void ThreadPool::shutdown() {
     stop();
 
-    stopping.exchange(true, std::memory_order_acq_rel);
+    if (stopping.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
     
     work_epoch.fetch_add(1, std::memory_order_release);
     work_epoch.notify_all();

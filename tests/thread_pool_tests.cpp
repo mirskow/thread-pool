@@ -435,3 +435,101 @@ TEST(ThreadPoolTests, WorkerStealsTaskFromAnotherWorker) {
 
     EXPECT_TRUE(parent_future.get());
 }
+
+TEST(ThreadPoolTests, WaitIdleWaitsForRunningTasks) {
+    ThreadPool pool(2);
+
+    std::promise<void> started;
+    std::promise<void> release;
+
+    auto release_future = release.get_future().share();
+
+    pool.post([&started, release_future] {
+        started.set_value();
+        release_future.wait();
+    });
+
+    started.get_future().wait();
+
+    auto wait_future = std::async(std::launch::async, [&pool] {
+        pool.wait_idle();
+    });
+
+    EXPECT_EQ(
+        wait_future.wait_for(std::chrono::milliseconds(100)),
+        std::future_status::timeout
+    );
+
+    release.set_value();
+
+    EXPECT_EQ(
+        wait_future.wait_for(std::chrono::seconds(2)),
+        std::future_status::ready
+    );
+}
+
+TEST(ThreadPoolTests, WaitIdleWaitsForNestedTasks) {
+    ThreadPool pool(2);
+
+    std::promise<void> child_started;
+    std::promise<void> release_child;
+
+    auto release_future = release_child.get_future().share();
+
+    pool.post([&pool, &child_started, release_future] {
+        pool.post([&child_started, release_future] {
+            child_started.set_value();
+            release_future.wait();
+        });
+    });
+
+    child_started.get_future().wait();
+
+    auto wait_future = std::async(std::launch::async, [&pool] {
+        pool.wait_idle();
+    });
+
+    EXPECT_EQ(
+        wait_future.wait_for(std::chrono::milliseconds(100)),
+        std::future_status::timeout
+    );
+
+    release_child.set_value();
+
+    EXPECT_EQ(
+        wait_future.wait_for(std::chrono::seconds(2)),
+        std::future_status::ready
+    );
+}
+
+TEST(ThreadPoolTests, WaitIdleReturnsImmediatelyWhenPoolIsEmpty) {
+    ThreadPool pool(2);
+
+    const auto start = std::chrono::steady_clock::now();
+
+    pool.wait_idle();
+
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    EXPECT_LT(elapsed, std::chrono::seconds(1));
+}
+
+TEST(ThreadPoolTests, WaitIdleWaitsForAllSubmittedTasks) {
+    constexpr std::size_t task_count = 1'000'000;
+
+    ThreadPool pool(4);
+    std::atomic<std::size_t> completed{0};
+
+    for (std::size_t i = 0; i < task_count; ++i) {
+        pool.post([&completed] {
+            completed.fetch_add(1, std::memory_order_relaxed);
+        });
+    }
+
+    pool.wait_idle();
+
+    EXPECT_EQ(
+        completed.load(std::memory_order_relaxed),
+        task_count
+    );
+}
