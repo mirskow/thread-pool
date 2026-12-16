@@ -48,6 +48,7 @@ target_link_libraries(thread_pool
 
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(examples)
 
 if(BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)
