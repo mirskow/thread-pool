@@ -13,7 +13,7 @@ TEST(TaskQueueTests, PushAndTryPop) {
     ASSERT_TRUE(queue.push([&executed] { executed = true; }));
 
     std::move_only_function<void()> received;
-    ASSERT_TRUE(queue.try_pop(received));
+    ASSERT_TRUE(queue.try_pop_local(received));
     ASSERT_TRUE(received);
 
     received();
@@ -24,15 +24,15 @@ TEST(TaskQueueTests, TryPopOnEmptyQueueReturnsFalse) {
     TaskQueue queue;
     std::move_only_function<void()> task;
 
-    EXPECT_FALSE(queue.try_pop(task));
+    EXPECT_FALSE(queue.try_pop_local(task));
     EXPECT_FALSE(task);
 }
 
-TEST(TaskQueueTests, TryStealOnEmptyQueueReturnsFalse) {
+TEST(TaskQueueTests, TryPopFifoOnEmptyQueueReturnsFalse) {
     TaskQueue queue;
     std::move_only_function<void()> task;
 
-    EXPECT_FALSE(queue.try_steal(task));
+    EXPECT_FALSE(queue.try_pop_fifo(task));
     EXPECT_FALSE(task);
 }
 
@@ -45,14 +45,14 @@ TEST(TaskQueueTests, PreservesLifoOrderForOwner) {
     }
 
     std::move_only_function<void()> task;
-    while (queue.try_pop(task)) {
+    while (queue.try_pop_local(task)) {
         task();
     }
 
     EXPECT_EQ(order, (std::vector<int>{2, 1, 0}));
 }
 
-TEST(TaskQueueTests, PreservesFifoOrderForStealing) {
+TEST(TaskQueueTests, PreservesFifoOrder) {
     TaskQueue queue;
     std::vector<int> order;
 
@@ -61,7 +61,7 @@ TEST(TaskQueueTests, PreservesFifoOrderForStealing) {
     }
 
     std::move_only_function<void()> task;
-    while (queue.try_steal(task)) {
+    while (queue.try_pop_fifo(task)) {
         task();
     }
 
@@ -79,13 +79,13 @@ TEST(TaskQueueTests, ShutdownPreservesQueuedTasks) {
 
     std::move_only_function<void()> task;
 
-    ASSERT_TRUE(queue.try_pop(task));
+    ASSERT_TRUE(queue.try_pop_local(task));
     task();
 
-    ASSERT_TRUE(queue.try_pop(task));
+    ASSERT_TRUE(queue.try_pop_local(task));
     task();
 
-    EXPECT_FALSE(queue.try_pop(task));
+    EXPECT_FALSE(queue.try_pop_local(task));
     EXPECT_EQ(executed, 2);
 }
 

@@ -404,3 +404,34 @@ TEST(ThreadPoolTests, PostAcceptsMoveOnlyCallable) {
 
     EXPECT_EQ(future.get(), 42);
 }
+
+TEST(ThreadPoolTests, WorkerStealsTaskFromAnotherWorker) {
+    ThreadPool pool(2);
+
+    std::promise<std::thread::id> child_thread_promise;
+    auto child_thread_future = child_thread_promise.get_future().share();
+
+    auto parent_future = pool.submit(
+        [&pool, &child_thread_promise, child_thread_future] {
+            const auto parent_thread_id = std::this_thread::get_id();
+
+            // Создаём задачу в локальной очереди текущего worker.
+            pool.post([&child_thread_promise] {
+                child_thread_promise.set_value(
+                    std::this_thread::get_id()
+                );
+            });
+
+            // Родительская задача ждёт выполнения дочерней.
+            // Второй worker должен украсть её из локальной очереди.
+            if (child_thread_future.wait_for(std::chrono::seconds(2))
+                != std::future_status::ready) {
+                return false;
+            }
+
+            return child_thread_future.get() != parent_thread_id;
+        }
+    );
+
+    EXPECT_TRUE(parent_future.get());
+}

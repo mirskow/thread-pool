@@ -15,27 +15,18 @@
 #include <vector>
 
 
-enum class SchedulingPolicy {
-    RoundRobin,
-    LeastLoaded
-};
-
-
 class ThreadPool {
 private:
+    TaskQueue injection_queue;
+
     std::vector<std::unique_ptr<TaskQueue>> queues;
     std::vector<std::thread> workers;
-
-    SchedulingPolicy scheduling_policy;
-
-    std::atomic<std::size_t> next_queue{0};
 
     std::atomic<bool> stopping{false};
     std::atomic<std::size_t> work_epoch{0};
 
     void worker_loop(std::size_t worker_id);
     bool enqueue(std::move_only_function<void()> task);
-    TaskQueue& select_queue();
 
     bool try_get_task(std::size_t worker_id, std::move_only_function<void()>& task);
     bool wait_for_task(std::size_t worker_id, std::move_only_function<void()>& task);
@@ -44,7 +35,7 @@ private:
     void stop();
     void join();
 public:
-    explicit ThreadPool(std::size_t thread_count, SchedulingPolicy policy = SchedulingPolicy::RoundRobin);
+    explicit ThreadPool(std::size_t thread_count);
 
     // Fire-and-forget: без future и packaged_task, самый дешёвый путь.
     // Исключение из задачи вызывающему не вернуть: воркер его залогирует.

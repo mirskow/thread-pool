@@ -3,11 +3,24 @@
 #include <stdexcept>
 #include <utility>
 #include <iostream>
-#include <algorithm>
+#include <cstdint>
 
-ThreadPool::ThreadPool(std::size_t thread_count, SchedulingPolicy policy) 
-    : scheduling_policy(policy)
-{
+namespace {
+    thread_local ThreadPool* current_pool = nullptr;
+    thread_local std::size_t current_worker_id = 0;
+
+    thread_local std::uint64_t steal_rng_state = 0;
+
+    std::uint64_t next_random() {
+        steal_rng_state ^= steal_rng_state >> 12;
+        steal_rng_state ^= steal_rng_state << 25;
+        steal_rng_state ^= steal_rng_state >> 27;
+
+        return steal_rng_state * 0x2545F4914F6CDD1DULL;
+    }
+}
+
+ThreadPool::ThreadPool(std::size_t thread_count) {
     if (thread_count == 0) {
         throw std::invalid_argument("ThreadPool requires at least one worker");
     }
@@ -34,11 +47,23 @@ ThreadPool::~ThreadPool() {
 }
 
 void ThreadPool::worker_loop(std::size_t worker_id) {
+    current_pool = this;
+    current_worker_id = worker_id;
+
+    steal_rng_state =
+        reinterpret_cast<std::uintptr_t>(this) ^
+        (static_cast<std::uint64_t>(worker_id) + 1) *
+        0x9E3779B97F4A7C15ULL;
+
+    if (steal_rng_state == 0) {
+        steal_rng_state = 1;
+    }
+
     while (true) {
         std::move_only_function<void()> task;
 
         if (!wait_for_task(worker_id, task)) {
-            return;
+            break;
         }
 
         try {
@@ -49,6 +74,8 @@ void ThreadPool::worker_loop(std::size_t worker_id) {
             std::cerr << "Task execution failed: unknown exception\n";
         }
     }
+
+    current_pool = nullptr;
 }
 
 bool ThreadPool::wait_for_task(
@@ -79,15 +106,30 @@ bool ThreadPool::wait_for_task(
 }
 
 bool ThreadPool::try_get_task(std::size_t worker_id, std::move_only_function<void()>& task) {
-    if (queues[worker_id]->try_pop(task)) {
+    if (injection_queue.try_pop_fifo(task)) {
         return true;
     }
 
-    for (std::size_t i = 1; i < queues.size(); ++i) {
-        const std::size_t queue_index =
-            (worker_id + i) % queues.size();
+    if (queues[worker_id]->try_pop_local(task)) {
+        return true;
+    }
 
-        if (queues[queue_index]->try_steal(task)) {
+    if (queues.size() <= 1) {
+        return false;
+    }
+
+    const std::size_t victim_count = queues.size() - 1;
+
+    const std::size_t first_victim = (worker_id + 1 + next_random() % victim_count) % queues.size();
+
+    for (std::size_t i = 0; i < victim_count; ++i) {
+        const std::size_t victim = (first_victim + i) % queues.size();
+
+        if (victim == worker_id) {
+            continue;
+        }
+
+        if (queues[victim]->try_pop_fifo(task)) {
             return true;
         }
     }
@@ -100,7 +142,13 @@ bool ThreadPool::enqueue(std::move_only_function<void()> task) {
         return false;
     }
 
-    if (!select_queue().push(std::move(task))) {
+    TaskQueue* target_queue = &injection_queue;
+
+    if (current_pool == this) {
+        target_queue = queues[current_worker_id].get();
+    }
+
+    if (!target_queue->push(std::move(task))) {
         return false;
     }
 
@@ -108,37 +156,6 @@ bool ThreadPool::enqueue(std::move_only_function<void()> task) {
     work_epoch.notify_one();
 
     return true;
-}
-
-TaskQueue& ThreadPool::select_queue() {
-    const std::size_t queue_index = next_queue.fetch_add(1, std::memory_order_relaxed);
-    std::size_t selected_queue = queue_index % queues.size();
-
-    switch (scheduling_policy) {
-        case SchedulingPolicy::RoundRobin: {
-            // O(1)
-            break;
-        }
-
-        case SchedulingPolicy::LeastLoaded: {
-            // O(N)
-            std::size_t min_size = queues[selected_queue]->size();
-
-            for (std::size_t i = 1; i < queues.size(); ++i) {
-                const std::size_t index = (queue_index + i) % queues.size();
-                const std::size_t queue_size = queues[index]->size();
-
-                if (queue_size < min_size) {
-                    min_size = queue_size;
-                    selected_queue = index;
-                }
-            }
-
-            break;
-        }
-    }
-
-    return *queues[selected_queue];
 }
 
 void ThreadPool::shutdown() {
@@ -153,6 +170,8 @@ void ThreadPool::shutdown() {
 }
 
 void ThreadPool::stop() {
+    injection_queue.shutdown();
+
     for (auto& queue : queues) {
         queue->shutdown();
     }
