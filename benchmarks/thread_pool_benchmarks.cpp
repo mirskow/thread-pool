@@ -1,16 +1,16 @@
+
 #include <benchmark/benchmark.h>
 
 #include "tpool/thread_pool.hpp"
 
-#include <cstdint>
-#include <future>
-#include <vector>
 #include <atomic>
-#include <thread>
 #include <barrier>
 #include <cstdint>
+#include <future>
+#include <thread>
+#include <vector>
 
-// Полезная работа, которую выполняет каждая задача
+// Полезная работа, которую выполняет каждая задача.
 static std::uint64_t cpu_work(
     std::uint64_t value,
     int iterations
@@ -22,7 +22,7 @@ static std::uint64_t cpu_work(
     return value;
 }
 
-// Последовательное выполнение
+// Последовательное выполнение.
 static void BM_Sequential(benchmark::State& state) {
     constexpr int task_count = 100;
     constexpr int work_iterations = 100'000;
@@ -34,13 +34,13 @@ static void BM_Sequential(benchmark::State& state) {
             result += cpu_work(i, work_iterations);
         }
 
-        benchmark::DoNotOptimize(result);
+        benchmark::DoNotOptimize(static_cast<std::uint64_t>(result));
     }
 
     state.SetItemsProcessed(state.iterations() * task_count);
 }
 
-// Выполнение через ThreadPool
+// Выполнение через ThreadPool.
 static void BM_ThreadPool(benchmark::State& state) {
     constexpr int task_count = 100;
     constexpr int work_iterations = 100'000;
@@ -63,12 +63,13 @@ static void BM_ThreadPool(benchmark::State& state) {
             result += future.get();
         }
 
-        benchmark::DoNotOptimize(result);
+        benchmark::DoNotOptimize(static_cast<std::uint64_t>(result));
     }
 
     state.SetItemsProcessed(state.iterations() * task_count);
 }
 
+// Конкурентная отправка задач несколькими producer-потоками.
 static void BM_ThreadPool_ConcurrentSubmit(benchmark::State& state) {
     constexpr int tasks_per_producer = 1000;
     constexpr int worker_count = 4;
@@ -118,7 +119,8 @@ static void BM_ThreadPool_ConcurrentSubmit(benchmark::State& state) {
     );
 }
 
-
+// Измерение только скорости отправки задач.
+// Ожидание выполнения исключено из измеряемого времени.
 static void BM_ThreadPool_SubmitOnly(benchmark::State& state) {
     constexpr int tasks_per_producer = 1000;
     constexpr int worker_count = 4;
@@ -175,7 +177,8 @@ static void BM_ThreadPool_SubmitOnly(benchmark::State& state) {
     );
 }
 
-
+// Fork-Join: parent-задачи создают дочерние задачи.
+// Worker-потоки могут забирать дочерние задачи через work stealing.
 static void BM_ThreadPool_ForkJoin(benchmark::State& state) {
     constexpr int worker_count = 4;
     constexpr int parent_count = 4;
@@ -185,6 +188,9 @@ static void BM_ThreadPool_ForkJoin(benchmark::State& state) {
     constexpr int total_children =
         parent_count * children_per_parent;
 
+    constexpr int total_tasks =
+        parent_count + total_children;
+
     ThreadPool pool(worker_count);
     std::atomic<int> remaining{0};
 
@@ -193,28 +199,30 @@ static void BM_ThreadPool_ForkJoin(benchmark::State& state) {
     for (auto _ : state) {
         pool.reset_stolen_tasks();
 
-        remaining.store(
-            total_children + parent_count,
-            std::memory_order_relaxed
-        );
+        remaining.store(total_tasks, std::memory_order_relaxed);
 
         for (int i = 0; i < parent_count; ++i) {
             pool.post([&pool, &remaining] {
                 for (int j = 0; j < children_per_parent; ++j) {
                     pool.post([&remaining, j] {
-                        auto result = cpu_work(j, work_iterations);
-                        benchmark::DoNotOptimize(result);
+                        const auto result = cpu_work(j, work_iterations);
+                        benchmark::DoNotOptimize(static_cast<std::uint64_t>(result));
 
-                        remaining.fetch_sub(
-                            1,
-                            std::memory_order_release
-                        );
-                        remaining.notify_all();
+                        if (remaining.fetch_sub(
+                                1,
+                                std::memory_order_acq_rel
+                            ) == 1) {
+                            remaining.notify_one();
+                        }
                     });
                 }
 
-                remaining.fetch_sub(1, std::memory_order_release);
-                remaining.notify_all();
+                if (remaining.fetch_sub(
+                        1,
+                        std::memory_order_acq_rel
+                    ) == 1) {
+                    remaining.notify_one();
+                }
             });
         }
 
@@ -228,14 +236,13 @@ static void BM_ThreadPool_ForkJoin(benchmark::State& state) {
         total_stolen += pool.get_stolen_tasks();
     }
 
-    state.counters["StolenTasks"] = static_cast<double>(total_stolen) / state.iterations();
+    state.counters["StolenTasks"] =
+        static_cast<double>(total_stolen) / state.iterations();
 
     state.SetItemsProcessed(
-        state.iterations() * total_children
+        state.iterations() * total_tasks
     );
 }
-
-
 
 BENCHMARK(BM_Sequential)
     ->UseRealTime();

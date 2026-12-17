@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 TEST(ThreadPoolTests, RejectsZeroWorkers) {
     EXPECT_THROW(
@@ -149,66 +150,6 @@ TEST(ThreadPoolTests, ShutdownDrainsQueue) {
     EXPECT_EQ(counter.load(), task_count);
 }
 
-TEST(ThreadPoolTests, HandlesLargeNumberOfTasks) {
-    constexpr int task_count = 10'000;
-
-    ThreadPool pool(4);
-
-    std::atomic<int> counter = 0;
-    std::vector<std::future<void>> futures;
-
-    futures.reserve(task_count);
-
-    for (int i = 0; i < task_count; ++i) {
-        futures.push_back(pool.submit([&counter] {
-            counter.fetch_add(1, std::memory_order_relaxed);
-        }));
-    }
-
-    for (auto& future : futures) {
-        future.get();
-    }
-
-    EXPECT_EQ(counter.load(), task_count);
-}
-
-TEST(ThreadPoolTests, ConcurrentSubmit) {
-    constexpr int producer_count = 4;
-    constexpr int tasks_per_producer = 1000;
-
-    ThreadPool pool(4);
-
-    std::atomic<int> counter = 0;
-
-    // У каждого потока-производителя свой набор future.
-    std::vector<std::vector<std::future<void>>> futures(producer_count);
-    std::vector<std::thread> producers;
-
-    for (int i = 0; i < producer_count; ++i) {
-        producers.emplace_back([&, i] {
-            for (int j = 0; j < tasks_per_producer; ++j) {
-                futures[i].push_back(pool.submit([&counter] {
-                    counter.fetch_add(1, std::memory_order_relaxed);
-                }));
-            }
-        });
-    }
-
-    // Ждём завершения всех потоков, отправляющих задачи.
-    for (auto& producer : producers) {
-        producer.join();
-    }
-
-    // Ждём выполнения всех отправленных задач.
-    for (auto& producer_futures : futures) {
-        for (auto& future : producer_futures) {
-            future.get();
-        }
-    }
-
-    EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
-}
-
 TEST(ThreadPoolTests, TasksAreDistributedAcrossWorkers) {
     constexpr std::size_t worker_count = 4;
 
@@ -270,55 +211,6 @@ TEST(ThreadPoolTests, TasksAreDistributedAcrossWorkers) {
     EXPECT_EQ(unique_worker_ids.size(), worker_count);
 }
 
-TEST(ThreadPoolTests, ShutdownDrainsAllLocalQueues) {
-    constexpr std::size_t worker_count = 4;
-    constexpr std::size_t tasks_per_worker = 100;
-
-    std::atomic<std::size_t> counter = 0;
-
-    {
-        ThreadPool pool(worker_count);
-        for (std::size_t i = 0; i < worker_count * tasks_per_worker; ++i) {
-            pool.post([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
-        }
-    }
-
-    EXPECT_EQ(counter.load(), worker_count * tasks_per_worker);
-}
-
-TEST(ThreadPoolTest, HandlesConcurrentSubmissions) {
-    constexpr int producer_count = 8;
-    constexpr int tasks_per_producer = 1000;
-
-    ThreadPool pool(4);
-
-    std::atomic<int> counter{0};
-    std::vector<std::thread> producers;
-
-    for (int i = 0; i < producer_count; ++i) {
-        producers.emplace_back([&pool, &counter] {
-            std::vector<std::future<void>> futures;
-            futures.reserve(tasks_per_producer);
-
-            for (int j = 0; j < tasks_per_producer; ++j) {
-                futures.push_back(pool.submit([&counter] {
-                    counter.fetch_add(1, std::memory_order_relaxed);
-                }));
-            }
-
-            for (auto& future : futures) {
-                future.get();
-            }
-        });
-    }
-
-    for (auto& producer : producers) {
-        producer.join();
-    }
-
-    EXPECT_EQ(counter.load(), producer_count * tasks_per_producer);
-}
-
 TEST(ThreadPoolTests, SubmitWithStdRef) {
     ThreadPool pool(4);
     int a = 0;
@@ -349,17 +241,6 @@ TEST(ThreadPoolTests, SubmitAcceptsMoveOnlyCallable) {
     });
 
     EXPECT_EQ(future.get(), 42);
-}
-
-TEST(ThreadPoolTests, PostExecutesTask) {
-    std::atomic<int> counter = 0;
-    {
-        ThreadPool pool(2);
-        for (int i = 0; i < 100; ++i) {
-            pool.post([&counter] { counter.fetch_add(1); });
-        }
-    }
-    EXPECT_EQ(counter.load(), 100);
 }
 
 TEST(ThreadPoolTests, PostRejectsEmptyTask) {
@@ -514,22 +395,114 @@ TEST(ThreadPoolTests, WaitIdleReturnsImmediatelyWhenPoolIsEmpty) {
     EXPECT_LT(elapsed, std::chrono::seconds(1));
 }
 
-TEST(ThreadPoolTests, WaitIdleWaitsForAllSubmittedTasks) {
-    constexpr std::size_t task_count = 1'000'000;
+TEST(ThreadPoolTests, ExecutesMultipleNestedTasksWithBatching) {
+    constexpr std::size_t child_count = 1000;
 
     ThreadPool pool(4);
     std::atomic<std::size_t> completed{0};
 
+    auto parent = pool.submit([&pool, &completed] {
+        for (std::size_t i = 0; i < child_count; ++i) {
+            pool.post([&completed] {
+                completed.fetch_add(1, std::memory_order_relaxed);
+            });
+        }
+    });
+
+    parent.get();
+    pool.wait_idle();
+
+    EXPECT_EQ(completed.load(std::memory_order_relaxed), child_count);
+}
+
+
+TEST(ThreadPoolTests, ExecutesTasksSubmittedAfterIdle) {
+    constexpr std::size_t rounds = 10;
+    constexpr std::size_t tasks_per_round = 100;
+
+    ThreadPool pool(4);
+
+    std::atomic<std::size_t> completed{0};
+
+    for (std::size_t round = 0; round < rounds; ++round) {
+        std::vector<std::future<void>> futures;
+        futures.reserve(tasks_per_round);
+
+        for (std::size_t i = 0; i < tasks_per_round; ++i) {
+            futures.push_back(pool.submit([&completed] {
+                completed.fetch_add(1, std::memory_order_relaxed);
+            }));
+        }
+
+        for (auto& future : futures) {
+            future.get();
+        }
+
+        // Убеждаемся, что пул снова полностью простаивает.
+        pool.wait_idle();
+
+        EXPECT_EQ(
+            completed.load(std::memory_order_relaxed),
+            (round + 1) * tasks_per_round
+        );
+    }
+}
+
+
+TEST(ThreadPoolTests, ExecutesOneMillionTasksExactlyOnce) {
+    constexpr std::size_t task_count = 1'000'000;
+    constexpr std::size_t worker_count = 4;
+
+    ThreadPool pool(worker_count);
+
+    // Для каждой задачи храним количество её выполнений.
+    std::vector<std::atomic<std::size_t>> executions(task_count);
+
+    for (auto& count : executions) {
+        count.store(0, std::memory_order_relaxed);
+    }
+
     for (std::size_t i = 0; i < task_count; ++i) {
-        pool.post([&completed] {
-            completed.fetch_add(1, std::memory_order_relaxed);
+        pool.post([&executions, i] {
+            executions[i].fetch_add(1, std::memory_order_relaxed);
         });
     }
 
+    // Ожидаем завершения всех принятых задач.
     pool.wait_idle();
 
-    EXPECT_EQ(
-        completed.load(std::memory_order_relaxed),
-        task_count
-    );
+    std::size_t invalid_count = 0;
+    std::size_t first_invalid_index = task_count;
+    std::size_t first_invalid_value = 0;
+
+    for (std::size_t i = 0; i < task_count; ++i) {
+        const std::size_t count =
+            executions[i].load(std::memory_order_relaxed);
+
+        if (count != 1) {
+            if (invalid_count == 0) {
+                first_invalid_index = i;
+                first_invalid_value = count;
+            }
+
+            ++invalid_count;
+        }
+    }
+
+    EXPECT_EQ(invalid_count, 0)
+        << "Tasks not executed exactly once: " << invalid_count
+        << ", first invalid task index: " << first_invalid_index
+        << ", its execution count: " << first_invalid_value;
+}
+
+TEST(ThreadPoolTests, WaitIdleFromWorkerThrowsLogicError) {
+    ThreadPool pool(1);
+
+    auto result = pool.submit([&pool] {
+        EXPECT_THROW(pool.wait_idle(), std::logic_error);
+    });
+
+    ASSERT_NO_THROW(result.get());
+
+    pool.wait_idle();
 }

@@ -15,55 +15,52 @@
 #include <utility>
 #include <vector>
 
+using Task = std::move_only_function<void()>;
 
 class ThreadPool {
 private:
-    static constexpr std::uint32_t kInjectionCheckInterval = 8;
+    static constexpr std::uint32_t kInjectionCheckInterval = 61;
+    static constexpr std::size_t kMaxBatch = 64;
 
-    TaskQueue injection_queue;
+    TaskQueue global_queue;
 
-    std::vector<std::unique_ptr<TaskQueue>> queues;
+    std::vector<std::unique_ptr<TaskQueue>> local_queues;
     std::vector<std::thread> workers;
 
-    std::atomic<std::size_t> stolen_tasks{0};
-    std::atomic<std::size_t> pending{0};
-
-    std::atomic<bool> stopping{false};
-    std::atomic<std::size_t> work_epoch{0};
+    alignas(64) std::atomic<bool> stopping{false};
+    alignas(64) std::atomic<std::size_t> stolen_tasks{0};
+    alignas(64) std::atomic<std::size_t> pending{0};
+    alignas(64) std::atomic<std::size_t> work_epoch{0};
+    alignas(64) std::atomic<std::size_t> sleepers{0};
 
     void worker_loop(std::size_t worker_id);
-    bool enqueue(std::move_only_function<void()> task);
+    bool enqueue(Task task);
+    bool enqueue_bulk(std::vector<Task>& tasks);
 
-    bool try_get_task(std::size_t worker_id, std::move_only_function<void()>& task);
-    bool wait_for_task(std::size_t worker_id, std::move_only_function<void()>& task);
+    bool try_get_task(std::size_t worker_id, Task& task);
+    bool wait_for_task(std::size_t worker_id, Task& task);
+
+    std::size_t take_batch(TaskQueue& src, std::size_t worker_id, Task& task, std::size_t divisor);
+
+    void signal_work(std::size_t count = 1);
+    void finish(std::size_t n);
 
     void shutdown();
     void stop();
     void join();
 public:
-    void wait_idle();
-
-    std::size_t get_stolen_tasks() const {
-        return stolen_tasks.load(std::memory_order_relaxed);
-    }
-
-    void reset_stolen_tasks() {
-        stolen_tasks.store(0, std::memory_order_relaxed);
-    }
-
     explicit ThreadPool(std::size_t thread_count);
+    ~ThreadPool();
+    ThreadPool(const ThreadPool&) = delete;
+    ThreadPool& operator=(const ThreadPool&) = delete;
+    
+    void wait_idle();
+    void post(Task task);
+    void post_bulk(std::vector<Task> tasks);
 
-    // Fire-and-forget: без future и packaged_task, самый дешёвый путь.
-    // Исключение из задачи вызывающему не вернуть: воркер его залогирует.
-    void post(std::move_only_function<void()> task) {
-        if (!task) {
-            throw std::invalid_argument("ThreadPool::post: empty task");
-        }
-
-        if (!enqueue(std::move(task))) {
-            throw std::runtime_error("ThreadPool is stopped");
-        }
-    }
+    std::size_t get_stolen_tasks() const;
+    void reset_stolen_tasks();
+    std::size_t pending_tasks() const;
 
     template <typename Function, typename... Args>
     [[nodiscard]] auto submit(Function&& function, Args&&... args)
@@ -92,11 +89,6 @@ public:
 
         return result;
     }
-
-
-    ~ThreadPool();
-    ThreadPool(const ThreadPool&) = delete;
-    ThreadPool& operator=(const ThreadPool&) = delete;
 };
 
 #endif

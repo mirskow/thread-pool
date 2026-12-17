@@ -4,37 +4,98 @@
 #include <chrono>
 #include <cstddef>
 #include <iostream>
+#include <thread>
+#include <vector>
+
+namespace {
+    constexpr std::size_t kTaskCount = 1'000'000;
+    constexpr std::size_t kChunkSize = 512;
+    constexpr auto kPause = std::chrono::milliseconds(500);
+
+    struct WaveResult {
+        std::size_t completed;
+        std::size_t stolen;
+        std::chrono::milliseconds elapsed;
+    };
+
+    // Планирует task_count задач пачками через post_bulk и ждёт их завершения
+    WaveResult run_wave(ThreadPool& pool, std::size_t task_count) {
+        std::atomic<std::size_t> completed{0};
+
+        pool.reset_stolen_tasks();
+
+        const auto start = std::chrono::steady_clock::now();
+
+        std::vector<Task> chunk;
+        chunk.reserve(kChunkSize);
+
+        for (std::size_t i = 0; i < task_count; ++i) {
+            chunk.emplace_back([&completed] {
+                completed.fetch_add(1, std::memory_order_relaxed);
+            });
+
+            if (chunk.size() == kChunkSize) {
+                pool.post_bulk(std::move(chunk));
+                // После move состояние вектора не определено: сбрасываем и
+                // заново резервируем память
+                chunk.clear();
+                chunk.reserve(kChunkSize);
+            }
+        }
+
+        if (!chunk.empty()) {
+            pool.post_bulk(std::move(chunk));
+        }
+
+        pool.wait_idle();
+
+        const auto end = std::chrono::steady_clock::now();
+
+        return {
+            completed.load(std::memory_order_relaxed),
+            pool.get_stolen_tasks(),
+            std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
+        };
+    }
+
+    void print_wave(const char* name, const WaveResult& r, std::size_t expected) {
+        std::cout << name << ":\n"
+                << "  Tasks submitted: " << expected << '\n'
+                << "  Tasks completed: " << r.completed << '\n'
+                << "  Stolen tasks:    " << r.stolen << '\n'
+                << "  Execution time:  " << r.elapsed.count() << " ms\n";
+    }
+
+} // namespace
 
 int main() {
-    constexpr std::size_t task_count = 1'000'000;
-    constexpr std::size_t thread_count = 4;
+    std::size_t thread_count = std::thread::hardware_concurrency();
+    if (thread_count == 0) {
+        thread_count = 4;
+    }
 
     ThreadPool pool(thread_count);
 
-    std::atomic<std::size_t> completed{0};
+    std::cout << "Threads: " << thread_count << "\n\n";
 
-    const auto start = std::chrono::steady_clock::now();
+    // Волна 1: воркеры просыпаются, разбирают задачи, затем засыпают
+    const WaveResult first = run_wave(pool, kTaskCount);
+    print_wave("Wave 1", first, kTaskCount);
 
-    for (std::size_t i = 0; i < task_count; ++i) {
-        pool.post([&completed]() {
-            completed.fetch_add(1, std::memory_order_relaxed);
-        });
-    }
+    // Пауза: очереди пусты, воркеры блокируются на work_epoch.wait()
+    std::cout << "\nPool is idle, sleeping for " << kPause.count()
+              << " ms (workers are blocked)...\n\n";
+    std::this_thread::sleep_for(kPause);
 
-    pool.wait_idle();
+    // Волна 2: воркеры снова снимаются с блокировки
+    const WaveResult second = run_wave(pool, kTaskCount);
+    print_wave("Wave 2", second, kTaskCount);
 
-    const auto end = std::chrono::steady_clock::now();
+    const bool ok = first.completed == kTaskCount &&
+                    second.completed == kTaskCount &&
+                    pool.pending_tasks() == 0;
 
-    const auto elapsed =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            end - start
-        );
+    std::cout << "\nResult: " << (ok ? "OK" : "FAILED") << '\n';
 
-    std::cout << "Tasks submitted: " << task_count << '\n';
-    std::cout << "Tasks completed: " << completed.load() << '\n';
-    std::cout << "Threads: " << thread_count << '\n';
-    std::cout << "Stolen tasks: " << pool.get_stolen_tasks() << '\n';
-    std::cout << "Execution time: " << elapsed.count() << " ms\n";
-
-    return completed.load() == task_count ? 0 : 1;
+    return ok ? 0 : 1;
 }
